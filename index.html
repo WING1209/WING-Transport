@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>配送ルート・稼働時間シミュレーター Ver3.7</title>
+<title>配送ルート・稼働時間シミュレーター Ver3.8</title>
 <!-- Excel / CSV 解析用ライブラリ (SheetJS) -->
 <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
 <!-- 地図表示用ライブラリ (Leaflet) -->
@@ -497,6 +497,9 @@ th { color: var(--muted); font-weight: normal; }
   padding: 12px 14px;
   margin-bottom: 14px;
 }
+.hwy-editor { background: rgba(15,23,42,0.7); border: 1px solid var(--warn); border-radius: 8px; padding: 10px; margin: -2px 0 10px 0; font-size: 0.78rem; }
+.hwy-editor table { width: 100%; margin: 6px 0; }
+.hwy-editor th, .hwy-editor td { padding: 4px 6px; }
 .generated-course-chip {
   background: var(--bg);
   border: 1px solid var(--purple);
@@ -828,7 +831,7 @@ body.preparing-batch-print #batchPrintContainer {
 
 <header>
   <h1>
-    配送ルート・稼働時間シミュレーター <span style="font-size:0.75rem; color:#94a3b8;">Ver3.7</span>
+    配送ルート・稼働時間シミュレーター <span style="font-size:0.75rem; color:#94a3b8;">Ver3.8</span>
     <span class="badge" id="modeBadge">デモシミュレーター稼働中</span>
     <span class="badge-quota" id="quotaBadge">本日 API 利用: 0 / 100 回</span>
   </h1>
@@ -890,6 +893,18 @@ body.preparing-batch-print #batchPrintContainer {
         </div>
       </div>
 
+      <!-- 配車フラグ -->
+      <div class="grid-2" style="margin-bottom: 10px;">
+        <label style="display:flex; gap:8px; align-items:flex-start; cursor:pointer; color:#e2e8f0; margin:0;">
+          <input type="checkbox" id="flagMixedLoad" onchange="onFlagChange()" style="width:16px; height:16px; margin-top:2px; accent-color:var(--accent);" />
+          <span>■ 混載最適化(積載上限内で複数店舗を同一便にまとめる。<strong>混載便は1運行としてカウント</strong>)</span>
+        </label>
+        <label style="display:flex; gap:8px; align-items:flex-start; cursor:pointer; color:#e2e8f0; margin:0;">
+          <input type="checkbox" id="flagNearestGarage" onchange="onFlagChange()" style="width:16px; height:16px; margin-top:2px; accent-color:var(--purple);" />
+          <span>■ 車庫地を加味した配車(最終配送後、起点経由より近い登録車庫があれば直接帰庫)</span>
+        </label>
+      </div>
+
       <!-- 車格×マテハン上限マトリクス -->
       <div style="border-top: 1px dashed rgba(148, 163, 184, 0.35); padding-top: 8px;">
         <div class="flex-row" style="justify-content: space-between; margin-bottom: 6px;">
@@ -938,6 +953,12 @@ body.preparing-batch-print #batchPrintContainer {
           <label>起点住所(ピストン往復の基準地)</label>
           <input type="text" id="hubAddressInput" value="埼玉県八潮市新町39-2" placeholder="例: 埼玉県八潮市新町39-2" />
         </div>
+      </div>
+
+      <div class="flex-row" style="margin-bottom:8px;">
+        <select id="hubPresetSelect" style="flex:1; min-width:220px;" onchange="applyHubPreset(this.value)"></select>
+        <button class="btn btn-purple btn-sm" onclick="registerCurrentHub()">上の起点を出発地点として登録</button>
+        <button class="btn btn-danger" onclick="deleteHubPreset()">登録削除</button>
       </div>
 
       <!-- 複数出着車庫地登録エリア -->
@@ -1148,7 +1169,7 @@ body.preparing-batch-print #batchPrintContainer {
       <div class="print-only-header">
         <div>
           <h1 id="printCourseTitle">配送運行指示書・ルートシミュレーション</h1>
-          <div style="font-size: 8pt; color: #000000;">作成ツール: 配送ルート・稼働時間シミュレーター Ver3.7</div>
+          <div style="font-size: 8pt; color: #000000;">作成ツール: 配送ルート・稼働時間シミュレーター Ver3.8</div>
         </div>
         <div class="print-meta" id="printMetaInfo">
           運行日: ----/--/-- | 車格:4t車(上限22)
@@ -1249,7 +1270,12 @@ const DEFAULT_MASTER = {
     { id: "g_soka", name: "草加車庫", address: "埼玉県草加市八幡町", moveMin: 25, moveKm: 8.0 },
     { id: "g_misato", name: "三郷車庫", address: "埼玉県三郷市中央", moveMin: 30, moveKm: 10.5 }
   ],
-  selectedAutoGarageId: "g_yashio"
+  selectedAutoGarageId: "g_yashio",
+  mixedLoad: true,
+  useNearestGarage: false,
+  departures: [
+    { id: "d_yashio", name: "八潮常温センター", address: "埼玉県八潮市新町39-2" }
+  ]
 };
 
 let masterSettings = loadMasterSettings();
@@ -1414,7 +1440,10 @@ function loadMasterSettings() {
         hwyThresholdKm: parsed.hwyThresholdKm !== undefined ? Number(parsed.hwyThresholdKm) : DEFAULT_MASTER.hwyThresholdKm,
         materials: Array.isArray(parsed.materials) && parsed.materials.length > 0 ? parsed.materials : DEFAULT_MASTER.materials,
         vehicles: Array.isArray(parsed.vehicles) && parsed.vehicles.length > 0 ? parsed.vehicles : DEFAULT_MASTER.vehicles,
-        garages: Array.isArray(parsed.garages) && parsed.garages.length > 0 ? parsed.garages : DEFAULT_MASTER.garages
+        garages: Array.isArray(parsed.garages) && parsed.garages.length > 0 ? parsed.garages : DEFAULT_MASTER.garages,
+        departures: Array.isArray(parsed.departures) ? parsed.departures : DEFAULT_MASTER.departures,
+        mixedLoad: parsed.mixedLoad !== false,
+        useNearestGarage: Boolean(parsed.useNearestGarage)
       };
     }
   } catch (e) {}
@@ -1436,6 +1465,7 @@ function resetMasterSettings() {
 }
 
 function renderMasterUI() {
+  try { renderHubPresets(); syncFlagUI(); } catch (e) {}
   document.getElementById("masterMaxWorkHours").value = masterSettings.maxWorkHours;
   document.getElementById("masterMaxDistKm").value = masterSettings.maxDistKm;
   document.getElementById("masterMaxTrips").value = masterSettings.maxTrips;
@@ -3040,6 +3070,7 @@ async function calculateCourseSchedule(targetStops, options) {
     }
   }
 
+  currentSim.garageUsed = garage;
   return currentSim;
 }
 
@@ -3486,6 +3517,184 @@ function downloadSampleCSV() {
 }
 
 // CSVの高速欄を「use（使用）」「avoid（不使用）」「auto（空白＝お任せ）」に3値解析
+// ==========================================
+// Ver3.8 追加機能: フラグ / 出発地点・車庫登録 / 高速区間編集
+// ==========================================
+function syncFlagUI() {
+  document.getElementById("flagMixedLoad").checked = masterSettings.mixedLoad !== false;
+  document.getElementById("flagNearestGarage").checked = Boolean(masterSettings.useNearestGarage);
+}
+
+function onFlagChange() {
+  masterSettings.mixedLoad = document.getElementById("flagMixedLoad").checked;
+  masterSettings.useNearestGarage = document.getElementById("flagNearestGarage").checked;
+  saveMasterSettings();
+}
+
+function renderHubPresets() {
+  const sel = document.getElementById("hubPresetSelect");
+  if (!sel) return;
+  const cur = document.getElementById("hubNameInput").value.trim();
+  sel.innerHTML = `<option value="">-- 登録済み出発地点を選択 --</option>` +
+    (masterSettings.departures || []).map(d =>
+      `<option value="${escapeHtml(d.id)}" ${d.name === cur ? "selected" : ""}>${escapeHtml(d.name)} (${escapeHtml(d.address)})</option>`
+    ).join("");
+}
+
+function applyHubPreset(id) {
+  const d = (masterSettings.departures || []).find(x => x.id === id);
+  if (!d) return;
+  document.getElementById("hubNameInput").value = d.name;
+  document.getElementById("hubAddressInput").value = d.address;
+}
+
+function upsertDeparture(name, address) {
+  masterSettings.departures = masterSettings.departures || [];
+  const ex = masterSettings.departures.find(d => d.name === name);
+  if (ex) { ex.address = address; return false; }
+  masterSettings.departures.push({ id: "d_" + Date.now() + "_" + masterSettings.departures.length, name, address });
+  return true;
+}
+
+function registerCurrentHub() {
+  const name = document.getElementById("hubNameInput").value.trim();
+  const address = document.getElementById("hubAddressInput").value.trim();
+  if (!name || !address) return alert("起点名称と起点住所を入力してください。");
+  upsertDeparture(name, address);
+  saveMasterSettings();
+  renderHubPresets();
+}
+
+function deleteHubPreset() {
+  const id = document.getElementById("hubPresetSelect").value;
+  if (!id) return alert("削除する出発地点を選択してください。");
+  if (!confirm("選択中の出発地点登録を削除しますか?")) return;
+  masterSettings.departures = (masterSettings.departures || []).filter(d => d.id !== id);
+  saveMasterSettings();
+  renderHubPresets();
+}
+
+// CSV/Excelの「車庫①」「出発地①」行(または区分列)をマスタへ自動登録
+function registerMasterPointsFromRows(list, hubAddress) {
+  let g = 0, d = 0;
+  const hubGeo = resolveLocationDemo(hubAddress);
+  list.forEach(p => {
+    if (p.kind === "garage") {
+      const geo = resolveLocationDemo(p.address);
+      const km = Math.max(1.5, Math.round(calcHaversineKm(hubGeo.lat, hubGeo.lng, geo.lat, geo.lng) * 1.32 * 10) / 10);
+      const min = Math.max(5, Math.round(km / 26 * 60));
+      const ex = masterSettings.garages.find(x => x.name === p.name);
+      if (ex) { ex.address = p.address; }
+      else {
+        masterSettings.garages.push({ id: "g_" + Date.now() + "_" + masterSettings.garages.length, name: p.name, address: p.address, moveMin: min, moveKm: km });
+        g++;
+      }
+    } else if (upsertDeparture(p.name, p.address)) {
+      d++;
+    }
+  });
+  if (list.length > 0) {
+    saveMasterSettings();
+    renderGaragePresetsUI();
+    renderHubPresets();
+  }
+  return (g || d) ? `\n車庫地${g}件・出発地点${d}件をCSVから登録しました。` : "";
+}
+
+function toggleHwyEditor(idx) {
+  const c = autoGeneratedCourses[idx];
+  if (!c) return;
+  c.hwyEditOpen = !c.hwyEditOpen;
+  renderGeneratedCoursesUI();
+}
+
+function buildHwyEditorHtml(idx) {
+  const c = autoGeneratedCourses[idx];
+  const segs = c.segInfo || [];
+  const rows = segs.map((sg, k) => {
+    const a = c.stops[k], b = c.stops[k + 1];
+    if (!a || !b) return "";
+    return `<tr>
+      <td>${k + 1}</td>
+      <td>${escapeHtml(a.name)} → ${escapeHtml(b.name)}</td>
+      <td>${sg.roadKm}km / ${sg.driveMin}分</td>
+      <td>${sg.useHwy ? "¥" + Number(sg.tollYen || 0).toLocaleString() : "-"}</td>
+      <td style="text-align:center;"><label style="display:inline-flex; gap:4px; align-items:center; margin:0; color:var(--text);">
+        <input type="checkbox" ${sg.useHwy ? "checked" : ""} onchange="setGenSegHwy(${idx}, ${k}, this.checked)" />高速ON
+      </label></td>
+    </tr>`;
+  }).join("");
+  const dirty = c.hwyDirty ? `<span class="tag-late">変更あり・未再計算</span>` : "";
+  return `<div class="hwy-editor">
+    <strong style="color:var(--warn);">高速区間の編集(コース順・積載はそのまま維持)</strong> ${dirty}
+    <div style="overflow-x:auto;"><table>
+      <thead><tr><th>#</th><th>区間</th><th>距離/時間</th><th>高速代</th><th>高速</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+    <div class="flex-row">
+      <button class="btn btn-accent btn-sm" onclick="recalcGeneratedHwy(${idx}, false)">コース維持で高速区間のみ再計算</button>
+      <button class="btn btn-outline btn-sm" onclick="recalcGeneratedHwy(${idx}, true)">お任せ判定に戻して再計算</button>
+    </div>
+  </div>`;
+}
+
+function setGenSegHwy(idx, k, on) {
+  const c = autoGeneratedCourses[idx];
+  if (!c || !c.stops[k]) return;
+  c.stops[k].highwayModePref = on ? "use" : "avoid";
+  c.stops[k].useHighway = on;
+  if (c.segInfo && c.segInfo[k]) c.segInfo[k].useHwy = on;
+  c.hwyDirty = true;
+  renderGeneratedCoursesUI();
+}
+
+async function recalcGeneratedHwy(idx, autoMode) {
+  const c = autoGeneratedCourses[idx];
+  if (!c) return;
+  const n = c.stops.length - 1;
+  for (let k = 0; k < n; k++) {
+    if (autoMode) {
+      c.stops[k].highwayModePref = "auto";
+      c.stops[k].useHighway = false;
+    } else {
+      const on = c.segInfo && c.segInfo[k] ? c.segInfo[k].useHwy : getStopHighwayPref(c.stops[k]) === "use";
+      c.stops[k].highwayModePref = on ? "use" : "avoid";
+      c.stops[k].useHighway = on;
+    }
+  }
+  const apiKey = localStorage.getItem(STORAGE_KEY_API) || "";
+  let useApi = Boolean(c.isApiCalculated && apiKey);
+  if (useApi) {
+    const uncached = c.stops.filter(s => !geocodeCache[s.address.trim()]).length;
+    if (!canUseGoogleApi(uncached + n * 2)) useApi = false;
+  }
+  try {
+    const vS = getVehicleSettings(c.vehicleClass, c.materialId, c.maxCap);
+    const res = await calculateCourseSchedule(c.stops, {
+      startTimeStr: document.getElementById("startTime").value || "07:00",
+      highwayMode: autoMode ? "hybrid" : "manual",
+      stayMode: document.getElementById("stayMode").value,
+      uniformStay: parseInt(document.getElementById("uniformStayMin").value || "0", 10),
+      vehicleMult: vS.tollMult,
+      maxCap: vS.maxCap,
+      breakRuleMode: document.getElementById("breakRuleMode").value,
+      garage: c.garage || getGarageConfig(),
+      useGoogleApi: useApi,
+      apiKey: useApi ? apiKey : ""
+    });
+    c.totalRestraintMin = res.totalRestraintMin;
+    c.totalDistKm = res.totalDistKm;
+    c.totalTollYen = res.totalTollYen;
+    c.segInfo = res.segments.map(sg => ({ useHwy: sg.useHwy, roadKm: sg.roadKm, driveMin: sg.driveMin, tollYen: sg.tollYen }));
+    c.hwyDirty = false;
+    apiCalculatedCourseCache[idx] = { simResult: res };
+    renderGeneratedCoursesUI();
+    applyGeneratedCourse(idx, false);
+  } catch (err) {
+    alert("高速区間の再計算中にエラーが発生しました:\n" + err.message);
+  }
+}
+
 function parseHighwayCellPref(val) {
   const s = String(val === undefined || val === null ? "" : val).trim();
   if (!s) return "auto";
@@ -3498,16 +3707,17 @@ function parseHighwayCellPref(val) {
   return "auto";
 }
 
-function buildStopsFromTrips(hubName, hubAddress, trips) {
+function buildStopsFromTrips(hubName, hubAddress, trips, endAtGarage = false) {
   const built = [];
   trips.forEach((tripDeliveries, tIdx) => {
     const tripTotalLoad = tripDeliveries.reduce((sum, d) => sum + (d.loadQty || 0), 0);
+    const mixTag = tripDeliveries.length >= 2 ? ` / 混載${tripDeliveries.length}店舗` : "";
     const firstDel = tripDeliveries[0] || {};
     const earliestReady = tripDeliveries.map(d => d.readyTime).filter(Boolean).sort()[0] || "";
     const outPref = firstDel.highwayPrefOut || "auto";
 
     built.push({
-      name: tIdx === 0 ? `${hubName} (1便出発 / 積載${tripTotalLoad})` : `${hubName} (${tIdx + 1}便積込 / 積載${tripTotalLoad})`,
+      name: tIdx === 0 ? `${hubName} (1便出発 / 積載${tripTotalLoad}${mixTag})` : `${hubName} (${tIdx + 1}便積込 / 積載${tripTotalLoad}${mixTag})`,
       address: hubAddress,
       loadQty: 0,
       stayMin: tIdx === 0 ? 15 : 20,
@@ -3545,7 +3755,7 @@ function buildStopsFromTrips(hubName, hubAddress, trips) {
     });
   });
 
-  built.push({
+  if (!endAtGarage) built.push({
     name: `${hubName} (最終帰着)`,
     address: hubAddress,
     loadQty: 0,
@@ -3580,9 +3790,22 @@ async function handleAutoCourseCSV(event) {
       const workbook = XLSX.read(data, { type: "array" });
       const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
       const rows = XLSX.utils.sheet_to_json(firstSheet);
+      const rowName = r => String(r["納品先名称"] || r["名称"] || r["地点名"] || "").trim();
+      const kindOf = r => {
+        const k = String(r["区分"] || "").trim();
+        const n = rowName(r);
+        if (k.includes("車庫") || /^車庫/.test(n)) return "garage";
+        if (k.includes("出発") || /^出発/.test(n)) return "depart";
+        return "delivery";
+      };
+      const regMsg = registerMasterPointsFromRows(
+        rows.filter(r => rowName(r) && r["住所"] && kindOf(r) !== "delivery")
+          .map(r => ({ kind: kindOf(r), name: rowName(r), address: String(r["住所"]).trim() })),
+        hubAddress
+      );
 
       const deliveries = rows
-        .filter(r => (r["納品先名称"] || r["名称"] || r["地点名"]) && r["住所"])
+        .filter(r => (r["納品先名称"] || r["名称"] || r["地点名"]) && r["住所"] && kindOf(r) === "delivery")
         .map((row, i) => {
           const legacyPref = row["高速使用"] !== undefined ? parseHighwayCellPref(row["高速使用"]) : "auto";
           const outPref = row["行き高速"] !== undefined ? parseHighwayCellPref(row["行き高速"]) : legacyPref;
@@ -3666,6 +3889,62 @@ async function handleAutoCourseCSV(event) {
         res.lateCount === 0
       );
 
+      const mixOn = masterSettings.mixedLoad !== false;
+      const nearGarageOn = Boolean(masterSettings.useNearestGarage) && masterSettings.garages.length > 0;
+      const estRoad = (p1, p2) => Math.max(1.5, Math.round(calcHaversineKm(p1.lat, p1.lng, p2.lat, p2.lng) * 1.32 * 10) / 10);
+      const sumLoad = (t) => t.reduce((s, d) => s + d.loadQty, 0);
+      const byTime = (x, y) => (x.targetTime && y.targetTime) ? x.targetTime.localeCompare(y.targetTime) : 0;
+
+      // 最終配送後: 「起点へ戻って車庫へ」より近い登録車庫があれば、そのまま車庫で終了する
+      const planFor = (trips) => {
+        const lastTrip = trips[trips.length - 1];
+        const lastDel = lastTrip[lastTrip.length - 1];
+        if (nearGarageOn && lastDel) {
+          const lg = resolveLocationDemo(lastDel.address);
+          const hg = resolveLocationDemo(hubAddress);
+          let best = null;
+          masterSettings.garages.forEach(g => {
+            const km = estRoad(lg, resolveLocationDemo(g.address));
+            if (!best || km < best.km) best = { g, km };
+          });
+          const viaHubKm = estRoad(lg, hg) + (garage.useRet ? garage.retKm : 0);
+          if (best && best.km < viaHubKm) {
+            const min = Math.max(5, Math.round(best.km / 26 * 60));
+            return {
+              endAtGarage: true,
+              garage: { ...garage, useRet: true, retName: `${best.g.name}(帰庫)`, retAddress: best.g.address, retMin: min, retKm: best.km }
+            };
+          }
+        }
+        return { endAtGarage: false, garage };
+      };
+
+      const evalTrips = async (trips, item, cap) => {
+        const plan = planFor(trips);
+        const stopsX = buildStopsFromTrips(hubName, hubAddress, trips, plan.endAtGarage);
+        const res = await calculateCourseSchedule(stopsX, { ...buildSimOptsForItem(item, cap), garage: plan.garage });
+        return { res, stops: stopsX, garage: plan.garage, endAtGarage: plan.endAtGarage };
+      };
+
+      // 混載化パス: 積載上限内で2便以上を1運行にまとめられるなら統合
+      const mergeTripsPass = async (trips, meta, cap) => {
+        let changed = true;
+        while (mixOn && changed && trips.length > 1) {
+          changed = false;
+          outer: for (let a = 0; a < trips.length; a++) {
+            for (let b = a + 1; b < trips.length; b++) {
+              if (sumLoad(trips[a]) + sumLoad(trips[b]) > cap) continue;
+              const merged = [...trips[a], ...trips[b]].sort(byTime);
+              const cand = trips.filter((_, i) => i !== a && i !== b);
+              cand.splice(a, 0, merged);
+              const r = await evalTrips(cand, meta, cap);
+              if (isWithinLimits(r.res)) { trips = cand; changed = true; break outer; }
+            }
+          }
+        }
+        return trips;
+      };
+
       autoGeneratedCourses = [];
       apiCalculatedCourseCache = {};
       let currentTrips = [];
@@ -3673,14 +3952,14 @@ async function handleAutoCourseCSV(event) {
 
       const finalizeCurrentCourse = async () => {
         if (currentTrips.length === 0 || !currentCourseMeta) return;
-        const confirmedStops = buildStopsFromTrips(hubName, hubAddress, currentTrips);
-        const confirmedRes = await calculateCourseSchedule(
-          confirmedStops,
-          buildSimOptsForItem(currentCourseMeta, currentCourseMeta.maxCap)
-        );
+        currentTrips = await mergeTripsPass(currentTrips, currentCourseMeta, currentCourseMeta.maxCap);
+        const fin = await evalTrips(currentTrips, currentCourseMeta, currentCourseMeta.maxCap);
+        const confirmedRes = fin.res;
+        const mixedTrips = currentTrips.filter(t => t.length >= 2).length;
         const codePrefix = currentCourseMeta.courseCode ? `[${currentCourseMeta.courseCode}] ` : "";
+        const mixLabel = mixedTrips > 0 ? `・混載${mixedTrips}便` : "";
         autoGeneratedCourses.push({
-          courseTitle: `${codePrefix}自動編成_コース${autoGeneratedCourses.length + 1} (${currentCourseMeta.vehicleLabel}/${currentTrips.length}運行)`,
+          courseTitle: `${codePrefix}自動編成_コース${autoGeneratedCourses.length + 1} (${currentCourseMeta.vehicleLabel}/${currentTrips.length}運行${mixLabel})`,
           courseCode: currentCourseMeta.courseCode,
           vehicleClass: currentCourseMeta.vehicleClass,
           vehicleLabel: currentCourseMeta.vehicleLabel,
@@ -3688,10 +3967,16 @@ async function handleAutoCourseCSV(event) {
           materialType: currentCourseMeta.materialType,
           maxCap: currentCourseMeta.maxCap,
           tripCount: currentTrips.length,
+          mixedTripCount: mixedTrips,
+          storeCount: currentTrips.reduce((s, t) => s + t.length, 0),
           trips: currentTrips,
-          stops: confirmedStops,
+          stops: fin.stops,
+          garage: fin.garage,
+          endAtGarage: fin.endAtGarage,
           totalRestraintMin: confirmedRes.totalRestraintMin,
           totalDistKm: confirmedRes.totalDistKm,
+          totalTollYen: confirmedRes.totalTollYen,
+          segInfo: confirmedRes.segments.map(sg => ({ useHwy: sg.useHwy, roadKm: sg.roadKm, driveMin: sg.driveMin, tollYen: sg.tollYen })),
           maxTripLoad: confirmedRes.loadSummary.maxTripLoad,
           isOverload: confirmedRes.loadSummary.isOverload,
           isApiCalculated: false
@@ -3706,31 +3991,40 @@ async function handleAutoCourseCSV(event) {
 
         if (isCompatibleCourse && currentTrips.length > 0) {
           const effectiveCap = Math.min(currentCourseMeta.maxCap, item.resolvedCap);
-          const lastTrip = currentTrips[currentTrips.length - 1];
-          const lastTripLoad = lastTrip.reduce((s, d) => s + d.loadQty, 0);
-          let placedInExistingTrip = false;
+          const adoptCourseInfo = () => {
+            currentCourseMeta.maxCap = effectiveCap;
+            if (!currentCourseMeta.courseCode && item.courseCode) currentCourseMeta.courseCode = item.courseCode;
+          };
 
-          if (lastTripLoad + item.loadQty <= effectiveCap) {
-            const testTrips = currentTrips.map((t, idx) => idx === currentTrips.length - 1 ? [...t, item] : [...t]);
-            const testStops = buildStopsFromTrips(hubName, hubAddress, testTrips);
-            const testRes = await calculateCourseSchedule(testStops, buildSimOptsForItem(item, effectiveCap));
-            if (isWithinLimits(testRes)) {
-              currentTrips = testTrips;
-              currentCourseMeta.maxCap = effectiveCap;
-              if (!currentCourseMeta.courseCode && item.courseCode) currentCourseMeta.courseCode = item.courseCode;
-              placedInExistingTrip = true;
+          // 混載ON: 全運行・全挿入位置を試し、拘束時間が最小になる位置へ配置 / OFF: 最終運行の末尾のみ
+          let best = null;
+          const tripIdxList = mixOn ? currentTrips.map((_, k) => k) : [currentTrips.length - 1];
+          for (const ti of tripIdxList) {
+            const t = currentTrips[ti];
+            if (sumLoad(t) + item.loadQty > effectiveCap) continue;
+            const positions = mixOn ? t.map((_, p) => p).concat([t.length]) : [t.length];
+            for (const pos of positions) {
+              const nt = [...t.slice(0, pos), item, ...t.slice(pos)];
+              const testTrips = currentTrips.map((x, k) => k === ti ? nt : [...x]);
+              const r = await evalTrips(testTrips, item, effectiveCap);
+              if (isWithinLimits(r.res) && (!best || r.res.totalRestraintMin < best.min)) {
+                best = { trips: testTrips, min: r.res.totalRestraintMin };
+              }
             }
           }
-          if (placedInExistingTrip) continue;
+          if (best) {
+            currentTrips = best.trips;
+            adoptCourseInfo();
+            continue;
+          }
 
+          // 混載できない場合のみ新しい運行を追加(混載便は1運行扱いなので運行数上限を消費しない)
           if (currentTrips.length < maxTripsLimit) {
             const testTripsNewRun = [...currentTrips, [item]];
-            const testStopsNewRun = buildStopsFromTrips(hubName, hubAddress, testTripsNewRun);
-            const testResNewRun = await calculateCourseSchedule(testStopsNewRun, buildSimOptsForItem(item, effectiveCap));
-            if (isWithinLimits(testResNewRun)) {
+            const r = await evalTrips(testTripsNewRun, item, effectiveCap);
+            if (isWithinLimits(r.res)) {
               currentTrips = testTripsNewRun;
-              currentCourseMeta.maxCap = effectiveCap;
-              if (!currentCourseMeta.courseCode && item.courseCode) currentCourseMeta.courseCode = item.courseCode;
+              adoptCourseInfo();
               continue;
             }
           }
@@ -3750,11 +4044,12 @@ async function handleAutoCourseCSV(event) {
       }
 
       await finalizeCurrentCourse();
+      const mixTotal = autoGeneratedCourses.reduce((s, c) => s + (c.mixedTripCount || 0), 0);
       renderGeneratedCoursesUI();
       if (autoGeneratedCourses.length > 0) {
         applyGeneratedCourse(0, true);
       }
-      alert(`全${deliveries.length}件から、コース指定・車格別マテハン上限・上限${masterSettings.maxWorkHours}h・上限${masterSettings.maxDistKm}km・最大${maxTripsLimit}運行・高速お任せ判定(距離＋時間)・出来上がり時間待機を考慮し【${autoGeneratedCourses.length}コース】を自動編成しました。`);
+      alert(`全${deliveries.length}件から、コース指定・車格別マテハン上限・上限${masterSettings.maxWorkHours}h・上限${masterSettings.maxDistKm}km・最大${maxTripsLimit}運行・高速お任せ判定(距離＋時間)・出来上がり時間待機を考慮し【${autoGeneratedCourses.length}コース】を自動編成しました。` + (mixTotal > 0 ? `\n混載便: ${mixTotal}便(混載は1運行としてカウント)` : "") + regMsg);
     } catch (err) {
       alert("自動コース組みエラー: " + err.message);
     }
@@ -3804,7 +4099,7 @@ function renderGeneratedCoursesUI() {
         const readyMark = d.readyTime ? `[出来:${d.readyTime}]` : "";
         return `${d.name}${hwyTag}${readyMark}`;
       }).join(" → ");
-      return `${tIdx + 1}便[${dNames} (荷${tLoad})]`;
+      return `${tIdx + 1}便${t.length >= 2 ? "【混載" + t.length + "店舗】" : ""}[${dNames} (荷${tLoad}/${c.maxCap})]`;
     }).join(" / ");
 
     const isOver = c.totalRestraintMin > maxWorkMin || c.totalDistKm > maxDistKm;
@@ -3816,20 +4111,27 @@ function renderGeneratedCoursesUI() {
       : `<span class="tag-load">最大積載 ${c.maxTripLoad}/${c.maxCap}${escapeHtml(c.materialType || "")}</span>`;
     const apiBadge = c.isApiCalculated ? `<span class="tag-api">API実測動線済</span>` : `<span class="tag-local">デモ計算</span>`;
     const singleApiBtnLabel = c.isApiCalculated ? "API再計算" : "このコースをAPI計算";
+    const extraTags = [
+      c.mixedTripCount ? `<span class="tag-load">混載${c.mixedTripCount}便 / ${c.storeCount || ""}店舗を${c.tripCount}運行(上限${masterSettings.maxTrips})</span>` : "",
+      c.endAtGarage ? `<span class="tag-local">車庫直帰</span>` : "",
+      c.hwyDirty ? `<span class="tag-late">高速変更未反映</span>` : ""
+    ].join(" ");
 
     html += `
       <div class="generated-course-chip">
         <div style="flex:1; min-width: 240px;">
-          <strong>${escapeHtml(c.courseTitle)}</strong> ${apiBadge} ${timeTag} ${loadTag}<br>
+          <strong>${escapeHtml(c.courseTitle)}</strong> ${apiBadge} ${timeTag} ${loadTag} ${extraTags}<br>
           <span style="color:var(--muted); font-size:0.74rem;">
             拘束:${h}時間${m}分 / 距離:${c.totalDistKm.toFixed(1)}km | ${escapeHtml(tripSummary)}
           </span>
         </div>
         <div class="flex-row">
           <button class="btn btn-accent btn-sm" id="singleApiCalcBtn_${idx}" onclick="calculateSingleGeneratedCourseWithApi(${idx})">${singleApiBtnLabel}</button>
+          <button class="btn btn-warn btn-sm" onclick="toggleHwyEditor(${idx})">高速区間を編集</button>
           <button class="btn btn-primary btn-sm" onclick="applyGeneratedCourse(${idx})">このコースを表示</button>
         </div>
       </div>
+      ${c.hwyEditOpen ? buildHwyEditorHtml(idx) : ""}
     `;
   });
   listEl.innerHTML = html;
@@ -3875,7 +4177,7 @@ async function calculateSingleGeneratedCourseWithApi(idx) {
       vehicleMult: vSettings.tollMult,
       maxCap: vSettings.maxCap,
       breakRuleMode,
-      garage,
+      garage: course.garage || garage,
       useGoogleApi: true,
       apiKey
     });
@@ -3949,7 +4251,7 @@ async function calculateAllGeneratedCoursesWithApi() {
         vehicleMult: vSettings.tollMult,
         maxCap: vSettings.maxCap,
         breakRuleMode,
-        garage,
+        garage: course.garage || garage,
         useGoogleApi: true,
         apiKey
       });
@@ -3981,6 +4283,7 @@ function applyGeneratedCourse(idx, forceDemo = false) {
   if (target.materialId) document.getElementById("courseMaterialType").value = target.materialId;
   if (target.maxCap) document.getElementById("maxCapacityInput").value = target.maxCap;
   updateKpiLabelsFromMaster();
+  if (target.garage) applyGarageConfig(target.garage);
   stops = JSON.parse(JSON.stringify(target.stops));
   renderStops();
 
@@ -4037,7 +4340,7 @@ async function printAllGeneratedCourses() {
             vehicleMult: vehicleSettings.tollMult,
             maxCap: vehicleSettings.maxCap,
             breakRuleMode,
-            garage,
+            garage: course.garage || garage,
             useGoogleApi: false,
             apiKey: ""
           });
@@ -4052,7 +4355,7 @@ async function printAllGeneratedCourses() {
       const endTimeStr = formatMinutesToTime(simResult.finalEndMin);
       const driveStr = `走${simResult.totalDriveMin}分(${simResult.totalDistKm.toFixed(1)}km) / 休${simResult.totalBreakMin}分 / ¥${simResult.totalTollYen.toLocaleString()}`;
       const summaryHtml = buildSummaryHtml(simResult, vehicleSettings);
-      const rowsHtml = buildTimelineRowsHtml(simResult, garage);
+      const rowsHtml = buildTimelineRowsHtml(simResult, simResult.garageUsed || garage);
 
       const pageDiv = document.createElement("div");
       pageDiv.className = "batch-page";
@@ -4060,7 +4363,7 @@ async function printAllGeneratedCourses() {
         <div class="batch-header">
           <div>
             <h1>運行指示書: ${escapeHtml(course.courseTitle)} (${i + 1} / ${autoGeneratedCourses.length}) ${simResult.usedGoogleApi ? "[API動線反映]" : ""}</h1>
-            <div style="font-size: 7.8pt; color: #000000;">作成ツール: 配送ルート・稼働時間シミュレーター Ver3.7</div>
+            <div style="font-size: 7.8pt; color: #000000;">作成ツール: 配送ルート・稼働時間シミュレーター Ver3.8</div>
           </div>
           <div class="batch-meta">
             運行日付: ${runDate} | 車格: ${vehicleSettings.label} (${vehicleSettings.materialName}上限${vehicleSettings.maxCap}) | 稼働上限:${masterSettings.maxWorkHours}h / 距離上限:${masterSettings.maxDistKm}km
@@ -4121,7 +4424,7 @@ async function printAllGeneratedCourses() {
         const bMap = L.map(`batchMap_${i}`, { zoomControl: false, attributionControl: false }).setView([35.75, 139.78], 10);
         L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png").addTo(bMap);
         const coords = [];
-        plotMarkersAndRoutesOnMap(bMap, simResult, garage, coords, false);
+        plotMarkersAndRoutesOnMap(bMap, simResult, simResult.garageUsed || garage, coords, false);
 
         bMap.invalidateSize({ animate: false });
         if (coords.length >= 2) {
