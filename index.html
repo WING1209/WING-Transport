@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>配送ルート・稼働時間シミュレーター Ver4.0</title>
+<title>配送ルート・稼働時間シミュレーター Ver4.1</title>
 <!-- Excel / CSV 解析用ライブラリ (SheetJS) -->
 <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
 <!-- 地図表示用ライブラリ (Leaflet) -->
@@ -831,7 +831,7 @@ body.preparing-batch-print #batchPrintContainer {
 
 <header>
   <h1>
-    配送ルート・稼働時間シミュレーター <span style="font-size:0.75rem; color:#94a3b8;">Ver4.0</span>
+    配送ルート・稼働時間シミュレーター <span style="font-size:0.75rem; color:#94a3b8;">Ver4.1</span>
     <span class="badge" id="modeBadge">デモシミュレーター稼働中</span>
     <span class="badge-quota" id="quotaBadge">本日 API 利用: 0 / 100 回</span>
   </h1>
@@ -1183,7 +1183,7 @@ body.preparing-batch-print #batchPrintContainer {
       <div class="print-only-header">
         <div>
           <h1 id="printCourseTitle">配送運行指示書・ルートシミュレーション</h1>
-          <div style="font-size: 8pt; color: #000000;">作成ツール: 配送ルート・稼働時間シミュレーター Ver4.0</div>
+          <div style="font-size: 8pt; color: #000000;">作成ツール: 配送ルート・稼働時間シミュレーター Ver4.1</div>
         </div>
         <div class="print-meta" id="printMetaInfo">
           運行日: ----/--/-- | 車格:4t車(上限22)
@@ -1261,7 +1261,6 @@ const STORAGE_KEY_COURSES = "wing_saved_courses_v37";
 const STORAGE_KEY_QUOTA = "wing_api_quota_v37";
 const STORAGE_KEY_MASTER = "wing_master_settings_v37";
 
-// 車格×マテハン別積載上限マトリクスの標準値 + 高速しきい値距離
 const DEFAULT_MASTER = {
   maxWorkHours: 12,
   maxDistKm: 200,
@@ -1296,7 +1295,6 @@ const DEFAULT_MASTER = {
 
 let masterSettings = loadMasterSettings();
 
-// highwayModePref: "auto" (お任せ/空白), "use" (強制使用), "avoid" (強制不使用)
 let stops = [
   { name: "八潮常温センター", address: "埼玉県八潮市新町39-2", loadQty: 0, stayMin: 15, targetTime: "", readyTime: "", courseCode: "1コース", vehicleClass: "4t", materialType: "カート", customCap: "", note: "", highwayModePref: "auto", useHighway: false },
   { name: "草加八幡店", address: "埼玉県草加市八幡町", loadQty: 12, stayMin: 25, targetTime: "08:30", readyTime: "", courseCode: "1コース", vehicleClass: "4t", materialType: "カート", customCap: "", note: "高さ制限3.8m注意", highwayModePref: "auto", useHighway: false },
@@ -1339,7 +1337,7 @@ let lastBounds = null;
 let batchMapInstances = [];
 
 // ==========================================
-// 地点記号・丸数字ヘルパー
+// 地点記号・丸数字・時刻セル正規化ヘルパー
 // ==========================================
 function toCircledNumber(num) {
   const circled = [
@@ -1350,6 +1348,30 @@ function toCircledNumber(num) {
     "㊶", "㊷", "㊸", "㊹", "㊺", "㊻", "㊼", "㊽", "㊾", "㊿"
   ];
   return (num >= 1 && num < circled.length) ? circled[num] : `(${num})`;
+}
+
+function normalizeTimeCell(val) {
+  if (val === undefined || val === null || val === "") return "";
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    const h = String(val.getHours()).padStart(2, "0");
+    const m = String(val.getMinutes()).padStart(2, "0");
+    return `${h}:${m}`;
+  }
+  if (typeof val === "number" && !isNaN(val)) {
+    const frac = ((val % 1) + 1) % 1;
+    const totalMins = Math.round(frac * 1440) % 1440;
+    const h = String(Math.floor(totalMins / 60)).padStart(2, "0");
+    const m = String(totalMins % 60).padStart(2, "0");
+    return `${h}:${m}`;
+  }
+  const s = String(val).trim();
+  const match = s.match(/^(\d{1,2}):(\d{1,2})/);
+  if (match) {
+    const h = String(Math.min(29, Math.max(0, parseInt(match[1], 10)))).padStart(2, "0");
+    const m = String(Math.min(59, Math.max(0, parseInt(match[2], 10)))).padStart(2, "0");
+    return `${h}:${m}`;
+  }
+  return s;
 }
 
 function getPointSymbolInfo(roleType, deliverySeq = 0, labelOverride = "") {
@@ -2086,7 +2108,7 @@ function exportCoursesJSON() {
   }
   const exportPayload = {
     app: "Delivery Route Simulator",
-    version: "4.0",
+    version: "4.1",
     exportedAt: new Date().toISOString(),
     master: masterSettings,
     courses
@@ -2227,7 +2249,7 @@ function renderStops() {
         <span class="stop-badge ${badgeClass}">${roleLabel}</span>
         <div class="flex-row">
           ${idx > 0 ? `<button onclick="moveStop(${idx}, -1)" class="btn btn-outline btn-sm" title="上へ">↑</button>` : ""}
-          ${idx < stops.length - 1 ? `<button class="btn btn-outline btn-sm" onclick="moveStop(${idx}, 1)" title="下へ">↓</button>` : ""}
+          ${idx < stops.length - 1 ? `<button onclick="moveStop(${idx}, 1)" class="btn btn-outline btn-sm" title="下へ">↓</button>` : ""}
           ${stops.length > 2 ? `<button class="btn btn-danger" onclick="removeStop(${idx})">削除</button>` : ""}
         </div>
       </div>
@@ -2482,8 +2504,9 @@ function calcHaversineKm(lat1, lon1, lat2, lon2) {
 }
 
 function parseTimeToMinutes(timeStr, baseStartMin = 0) {
-  if (!timeStr || !timeStr.includes(":")) return null;
-  const [h, m] = timeStr.split(":").map(Number);
+  const norm = normalizeTimeCell(timeStr);
+  if (!norm || !norm.includes(":")) return null;
+  const [h, m] = norm.split(":").map(Number);
   if (isNaN(h) || isNaN(m)) return null;
   let mins = h * 60 + m;
   if (baseStartMin > 0 && mins < baseStartMin - 240) {
@@ -2551,61 +2574,64 @@ function evaluateTripLoads(targetStops, hubNameHint, defaultMaxCap) {
 // ==========================================
 // コースごとの最適出発時刻を逆算する関数
 // ==========================================
-async function computeOptimalStartTimeStr(targetStops, baseOptions, fallbackStartStr) {
-  const hasAnyConstraint = targetStops.some(s => (s.targetTime && s.targetTime.includes(":")) || (s.readyTime && s.readyTime.includes(":")));
-  if (!hasAnyConstraint) return fallbackStartStr;
+function scoreScheduleForStartTime(sim) {
+  const latePenalty = sim.timelineEvents
+    .filter(e => e.type === "stop" && e.isLate)
+    .reduce((sum, e) => sum + 100000 + (e.lateDiff || 1) * 500, 0);
+  return latePenalty + sim.totalRestraintMin * 10 + sim.totalWaitMin * 4;
+}
 
+async function computeOptimalStartTimeStr(targetStops, baseOptions, fallbackStartStr) {
+  const hasAnyConstraint = targetStops.some(
+    s => normalizeTimeCell(s.targetTime) || normalizeTimeCell(s.readyTime)
+  );
+  if (!hasAnyConstraint) return normalizeTimeCell(fallbackStartStr) || "07:00";
+
+  const cleanFallback = normalizeTimeCell(fallbackStartStr) || "07:00";
   const baseSim = await calculateCourseSchedule(targetStops, {
     ...baseOptions,
-    startTimeStr: fallbackStartStr
+    startTimeStr: cleanFallback
   });
 
-  // 出庫・最初の積込待ち・早着待機などを差し引いて、遅延も早着待機もないギリギリ遅い出発時刻を探索
-  const firstTargetEv = baseSim.timelineEvents.find(e => e.type === "stop" && e.targetWindowText);
-  const firstReadyEv = baseSim.timelineEvents.find(e => e.type === "stop" && e.readyTimeText);
+  let bestStartMin = baseSim.initialStartMin;
+  let bestScore = scoreScheduleForStartTime(baseSim);
 
-  let candidateStartMin = baseSim.initialStartMin;
-
-  if (firstTargetEv) {
-    const targetMin = parseTimeToMinutes(
-      targetStops[firstTargetEv.index].targetTime,
-      baseSim.initialStartMin
-    );
+  // 制約のある地点ごとに「指定着時刻」「出来上がり時間」から逆算した出発候補を収集
+  const anchorCandidates = [baseSim.initialStartMin];
+  for (const ev of baseSim.timelineEvents) {
+    if (ev.type !== "stop") continue;
+    const st = targetStops[ev.index];
+    if (!st) continue;
+    const travelElapsed = Math.max(0, ev.rawArrMin - baseSim.initialStartMin - ev.waitMin);
+    const targetMin = parseTimeToMinutes(st.targetTime, baseSim.initialStartMin);
     if (targetMin !== null) {
-      // 許容上限（指定着+30分）より少し余裕を持たせた目標到着時刻（指定着+15分）を基準に逆算
-      // 早着待機が発生しない範囲（指定着-30分 ～ 指定着+20分）へ収める
-      const travelBeforeTarget = firstTargetEv.rawArrMin - baseSim.initialStartMin - baseSim.totalWaitMin;
-      // 目標到着 = 指定着時刻（ぴったり着）を目指し、無理なら許容上限内へシフト
-      let idealStart = targetMin - travelBeforeTarget;
-      candidateStartMin = idealStart;
+      // 指定着時刻ぴったり着、および許容枠（+15分）着を狙う出発時刻
+      anchorCandidates.push(targetMin - travelElapsed);
+      anchorCandidates.push(targetMin + 15 - travelElapsed);
     }
-  } else if (firstReadyEv) {
-    const readyMin = parseTimeToMinutes(
-      targetStops[firstReadyEv.index].readyTime,
-      baseSim.initialStartMin
-    );
+    const readyMin = parseTimeToMinutes(st.readyTime, baseSim.initialStartMin);
     if (readyMin !== null) {
-      const travelBeforeReady = firstReadyEv.rawArrMin - baseSim.initialStartMin;
-      candidateStartMin = readyMin - travelBeforeReady;
+      const elapsedToReady = Math.max(0, ev.workStartMin - baseSim.initialStartMin);
+      anchorCandidates.push(readyMin - elapsedToReady);
     }
   }
 
-  // 候補出発時刻の周辺（-90分～+60分を5分刻み）を評価し、遅延0＆総拘束時間最小の出発時刻を採用
-  let bestStartMin = candidateStartMin;
-  let bestScore = Infinity;
-
-  for (let delta = -90; delta <= 60; delta += 5) {
-    const testStart = candidateStartMin + delta;
-    const testStr = formatMinutesToHHMM(testStart);
-    const sim = await calculateCourseSchedule(targetStops, {
-      ...baseOptions,
-      startTimeStr: testStr
-    });
-    // 遅延1件につき大きなペナルティ、次に総拘束時間、最後に待機時間を最小化
-    const score = sim.lateCount * 100000 + sim.totalRestraintMin * 10 + sim.totalWaitMin;
-    if (score < bestScore) {
-      bestScore = score;
-      bestStartMin = testStart;
+  const testedMins = new Set();
+  for (const anchor of anchorCandidates) {
+    for (let delta = -60; delta <= 60; delta += 5) {
+      const testMin = anchor + delta;
+      if (testedMins.has(testMin)) continue;
+      testedMins.add(testMin);
+      const testStr = formatMinutesToHHMM(testMin);
+      const sim = await calculateCourseSchedule(targetStops, {
+        ...baseOptions,
+        startTimeStr: testStr
+      });
+      const sc = scoreScheduleForStartTime(sim);
+      if (sc < bestScore) {
+        bestScore = sc;
+        bestStartMin = testMin;
+      }
     }
   }
 
@@ -2662,7 +2688,6 @@ async function calculateCourseSchedule(targetStops, options) {
   const hubAddrHint = document.getElementById("hubAddressInput").value.trim() || (targetStops[0] ? targetStops[0].address.trim() : "");
   const loadSummary = evaluateTripLoads(targetStops, hubNameHint, maxCap || 22);
 
-  // 車庫座標の解決
   let depGarageGeo = null;
   let retGarageGeo = null;
   if (garage && garage.useDep) {
@@ -2678,7 +2703,6 @@ async function calculateCourseSchedule(targetStops, options) {
       : resolveLocationDemo(retAddr);
   }
 
-  // 各地点の座標＆役割記号（「軸」「①」「②」...）解決
   const resolvedPoints = [];
   let deliverySeq = 0;
   for (let i = 0; i < targetStops.length; i++) {
@@ -2723,10 +2747,10 @@ async function calculateCourseSchedule(targetStops, options) {
     });
   }
 
-  const [startH, startM] = startTimeStr.split(":").map(Number);
+  const cleanStart = normalizeTimeCell(startTimeStr) || "07:00";
+  const [startH, startM] = cleanStart.split(":").map(Number);
   const initialStartMin = (isNaN(startH) ? 7 : startH) * 60 + (isNaN(startM) ? 0 : startM);
 
-  // 各区間の「一般道候補」と「高速候補」を事前算出するヘルパー
   const segmentCandidates = [];
   for (let idx = 0; idx < resolvedPoints.length - 1; idx++) {
     const pt = resolvedPoints[idx];
@@ -2785,10 +2809,7 @@ async function calculateCourseSchedule(targetStops, options) {
     });
   }
 
-  // ステップ1：初期区間セットを決定（距離判定＆明示指定）
   const segments = [];
-  const autoReasonMap = {};
-
   for (let idx = 0; idx < segmentCandidates.length; idx++) {
     const cand = segmentCandidates[idx];
     let useHwy = false;
@@ -2816,12 +2837,10 @@ async function calculateCourseSchedule(targetStops, options) {
       }
     }
 
-    autoReasonMap[idx] = reason;
     const chosen = useHwy ? await cand.getHwy() : await cand.getLocal();
     segments.push({ ...chosen, autoReason: reason });
   }
 
-  // タイムラインシミュレーション関数
   function simulateTimeline(breakPlanMap, targetSegs) {
     let curMin = initialStartMin;
     const timelineEvents = [];
@@ -2880,11 +2899,12 @@ async function calculateCourseSchedule(targetStops, options) {
         notesList.push(`${pt.pointSymbol}${pt.name}: ${pt.note.trim()}`);
       }
 
-      const targetMin = parseTimeToMinutes(pt.targetTime, initialStartMin);
+      const normTarget = normalizeTimeCell(pt.targetTime);
+      const targetMin = parseTimeToMinutes(normTarget, initialStartMin);
       if (targetMin !== null) {
         const earliestAllowed = targetMin - 30;
         const latestAllowed = targetMin + 30;
-        targetWindowText = `指定 ${pt.targetTime} (${formatMinutesToTime(earliestAllowed)}~${formatMinutesToTime(latestAllowed)})`;
+        targetWindowText = `指定 ${normTarget} (${formatMinutesToTime(earliestAllowed)}~${formatMinutesToTime(latestAllowed)})`;
         if (rawArrMin < earliestAllowed) {
           arrivalWaitMin = earliestAllowed - rawArrMin;
           statusTag = `早着待機 ${arrivalWaitMin}分`;
@@ -2906,13 +2926,14 @@ async function calculateCourseSchedule(targetStops, options) {
         effectiveArrivalWaitMin -= absorbed;
       }
 
-      const readyMin = parseTimeToMinutes(pt.readyTime, initialStartMin);
+      const normReady = normalizeTimeCell(pt.readyTime);
+      const readyMin = parseTimeToMinutes(normReady, initialStartMin);
       let readyWaitMin = 0;
       let readyTimeText = "";
       const afterArrAndBreakMin = rawArrMin + effectiveArrivalWaitMin + actualPreBreakMin;
 
       if (readyMin !== null) {
-        readyTimeText = `出来上がり ${pt.readyTime}`;
+        readyTimeText = `出来上がり ${normReady}`;
         if (afterArrAndBreakMin < readyMin) {
           readyWaitMin = readyMin - afterArrAndBreakMin;
           statusTag = statusTag ? `${statusTag} / 出来上がり待機 ${readyWaitMin}分` : `出来上がり待機 ${readyWaitMin}分`;
@@ -3115,7 +3136,6 @@ async function calculateCourseSchedule(targetStops, options) {
 
   let currentSim = runWithAutoBreak(segments);
 
-  // ステップ2：ハイブリッドお任せモード時の「時間枠遅延回避＆稼働上限回避」自動最適化
   if (highwayMode === "hybrid") {
     for (let safety = 0; safety < segmentCandidates.length; safety++) {
       const lateEv = currentSim.timelineEvents.find(e => e.type === "stop" && e.isLate);
@@ -3629,7 +3649,7 @@ function downloadSampleCSV() {
 }
 
 // ==========================================
-// Ver4.0 追加機能: フラグ / 出発地点・車庫登録 / 高速区間編集
+// フラグ / 出発地点・車庫登録 / 高速区間編集
 // ==========================================
 function syncFlagUI() {
   document.getElementById("flagMixedLoad").checked = masterSettings.mixedLoad !== false;
@@ -3879,21 +3899,23 @@ function buildStopsFromTrips(hubName, hubAddress, trips, endAtGarage = false) {
     });
   });
 
-  if (!endAtGarage) built.push({
-    name: `${hubName} (最終帰着)`,
-    address: hubAddress,
-    loadQty: 0,
-    stayMin: 10,
-    targetTime: "",
-    readyTime: "",
-    courseCode: "",
-    vehicleClass: "",
-    materialType: "",
-    customCap: "",
-    note: "",
-    highwayModePref: "auto",
-    useHighway: false
-  });
+  if (!endAtGarage) {
+    built.push({
+      name: `${hubName} (最終帰着)`,
+      address: hubAddress,
+      loadQty: 0,
+      stayMin: 10,
+      targetTime: "",
+      readyTime: "",
+      courseCode: "",
+      vehicleClass: "",
+      materialType: "",
+      customCap: "",
+      note: "",
+      highwayModePref: "auto",
+      useHighway: false
+    });
+  }
   return built;
 }
 
@@ -3912,7 +3934,7 @@ async function handleAutoCourseCSV(event) {
   reader.onload = async function(e) {
     try {
       const data = new Uint8Array(e.target.result);
-      const workbook = XLSX.read(data, { type: "array" });
+      const workbook = XLSX.read(data, { type: "array", cellDates: true });
       const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
       const rows = XLSX.utils.sheet_to_json(firstSheet);
       const rowName = r => String(r["納品先名称"] || r["名称"] || r["地点名"] || "").trim();
@@ -3945,13 +3967,18 @@ async function handleAutoCourseCSV(event) {
           const resolvedMat = rawMat ? resolveMaterialByNameOrId(rawMat) : resolveMaterialByNameOrId(defaultVehicleSettings.materialId);
           const resolvedCap = getCapacityLimitFor(resolvedVeh.id, resolvedMat.id, rawCap);
 
+          const rawTarget = row["指定着時間"] !== undefined ? row["指定着時間"] : row["到着指定時間"];
+          const rawReady = row["荷物出来上がり時間"] !== undefined
+            ? row["荷物出来上がり時間"]
+            : (row["出来上がり時間"] !== undefined ? row["出来上がり時間"] : row["出来上がり"]);
+
           return {
             name: String(row["納品先名称"] || row["名称"] || row["地点名"] || `納品先${i + 1}`).trim(),
             address: String(row["住所"] || "").trim(),
             loadQty: parseFloat(row["荷量"] || row["積載量"] || row["個数"] || "0") || 0,
             stayMin: parseInt(row["滞在時間_分"] || row["滞在時間"] || row["滞在時間(分)"] || "25", 10) || 25,
-            targetTime: String(row["指定着時間"] || row["到着指定時間"] || "").trim(),
-            readyTime: String(row["荷物出来上がり時間"] || row["出来上がり時間"] || row["出来上がり"] || "").trim(),
+            targetTime: normalizeTimeCell(rawTarget),
+            readyTime: normalizeTimeCell(rawReady),
             courseCode: String(row["コース"] || "").trim(),
             vehicleClass: resolvedVeh.id,
             vehicleLabel: resolvedVeh.label,
@@ -4044,7 +4071,11 @@ async function handleAutoCourseCSV(event) {
       const nearGarageOn = Boolean(masterSettings.useNearestGarage) && masterSettings.garages.length > 0;
       const estRoad = (p1, p2) => Math.max(1.5, Math.round(calcHaversineKm(p1.lat, p1.lng, p2.lat, p2.lng) * 1.32 * 10) / 10);
       const sumLoad = (t) => t.reduce((s, d) => s + d.loadQty, 0);
-      const byTime = (x, y) => (x.targetTime && y.targetTime) ? x.targetTime.localeCompare(y.targetTime) : 0;
+      const byTime = (x, y) => {
+        if (x.targetTime && y.targetTime) return x.targetTime.localeCompare(y.targetTime);
+        if (x.readyTime && y.readyTime) return x.readyTime.localeCompare(y.readyTime);
+        return 0;
+      };
 
       const planFor = (trips) => {
         const lastTrip = trips[trips.length - 1];
@@ -4069,7 +4100,6 @@ async function handleAutoCourseCSV(event) {
         return { endAtGarage: false, garage };
       };
 
-      // コースごとの指定着時間・出来上がり時間から最適出発時刻を逆算しつつ評価する
       const evalTrips = async (trips, item, cap) => {
         const plan = planFor(trips);
         const stopsX = buildStopsFromTrips(hubName, hubAddress, trips, plan.endAtGarage);
@@ -4122,7 +4152,7 @@ async function handleAutoCourseCSV(event) {
           tripCount: trips.length,
           mixedTripCount: trips.filter(t => t.length >= 2).length,
           storeCount: trips.reduce((s, t) => s + t.length, 0),
-          fillRate: Math.round(totalLoad / (trips.length * meta.maxCap) * 100),
+          fillRate: Math.round(totalLoad / Math.max(1, trips.length * meta.maxCap) * 100),
           trips,
           stops: fin.stops,
           garage: fin.garage,
@@ -4146,25 +4176,29 @@ async function handleAutoCourseCSV(event) {
 
       const optimizeOrder = async (trips, meta) => {
         if (!optOn) return trips;
-        let bestMin = (await evalTrips(trips, meta, meta.maxCap)).res.totalRestraintMin;
+        let bestTrips = trips.map(t => [...t]);
+        let bestMin = (await evalTrips(bestTrips, meta, meta.maxCap)).res.totalRestraintMin;
         for (let pass = 0; pass < 3; pass++) {
           let improved = false;
-          for (let ti = 0; ti < trips.length; ti++) {
-            for (let p = 0; p < trips[ti].length - 1; p++) {
-              const nt = trips[ti].slice();
-              [nt[p], nt[p + 1]] = [nt[p + 1], nt[p]];
-              const cand = trips.map((t, k) => k === ti ? nt : t);
-              const r = await evalTrips(cand, meta, meta.maxCap);
-              if (isWithinLimits(r.res) && r.res.totalRestraintMin < bestMin) {
-                bestMin = r.res.totalRestraintMin;
-                trips = cand;
-                improved = true;
+          for (let ti = 0; ti < bestTrips.length; ti++) {
+            const len = bestTrips[ti].length;
+            for (let i = 0; i < len - 1; i++) {
+              for (let j = i + 1; j < len; j++) {
+                const nt = bestTrips[ti].slice();
+                [nt[i], nt[j]] = [nt[j], nt[i]];
+                const cand = bestTrips.map((t, k) => k === ti ? nt : [...t]);
+                const r = await evalTrips(cand, meta, meta.maxCap);
+                if (isWithinLimits(r.res) && r.res.totalRestraintMin < bestMin) {
+                  bestMin = r.res.totalRestraintMin;
+                  bestTrips = cand;
+                  improved = true;
+                }
               }
             }
           }
           if (!improved) break;
         }
-        return trips;
+        return bestTrips;
       };
 
       const finalizeCurrentCourse = async () => {
@@ -4598,7 +4632,7 @@ async function printAllGeneratedCourses() {
             useGoogleApi: false,
             apiKey: ""
           });
-      calculatedList.push({ course, simResult });
+      calculatedList.push({ course, simResult, vehicleSettings });
 
       const workH = Math.floor(simResult.totalRestraintMin / 60);
       const workM = simResult.totalRestraintMin % 60;
@@ -4617,7 +4651,7 @@ async function printAllGeneratedCourses() {
         <div class="batch-header">
           <div>
             <h1>運行指示書: ${escapeHtml(course.courseTitle)} (${i + 1} / ${autoGeneratedCourses.length}) ${simResult.usedGoogleApi ? "[API動線反映]" : ""}</h1>
-            <div style="font-size: 7.8pt; color: #000000;">作成ツール: 配送ルート・稼働時間シミュレーター Ver4.0</div>
+            <div style="font-size: 7.8pt; color: #000000;">作成ツール: 配送ルート・稼働時間シミュレーター Ver4.1</div>
           </div>
           <div class="batch-meta">
             運行日付: ${runDate} | 車格: ${vehicleSettings.label} (${vehicleSettings.materialName}上限${vehicleSettings.maxCap}) | 稼働上限:${masterSettings.maxWorkHours}h / 距離上限:${masterSettings.maxDistKm}km
@@ -4675,7 +4709,7 @@ async function printAllGeneratedCourses() {
     document.body.classList.add("preparing-batch-print");
     setTimeout(() => {
       calculatedList.forEach(({ simResult }, i) => {
-        const bMap = L.map(`batchMap_${i}`, { zoomControl: false, attributionControl: false }).setView([35.75, 139.78], 10);
+        const bMap = L.map(`batchMap_${i}`, { zoomControl: false, attributionControl: false, preferCanvas: true }).setView([35.75, 139.78], 10);
         L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png").addTo(bMap);
         const coords = [];
         plotMarkersAndRoutesOnMap(bMap, simResult, simResult.garageUsed || garage, coords, false);
@@ -4754,7 +4788,7 @@ function handleFileUpload(event) {
   reader.onload = async function(e) {
     try {
       const data = new Uint8Array(e.target.result);
-      const workbook = XLSX.read(data, { type: "array" });
+      const workbook = XLSX.read(data, { type: "array", cellDates: true });
       const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
       const rows = XLSX.utils.sheet_to_json(firstSheet);
       if (!rows || rows.length < 2) {
@@ -4767,13 +4801,17 @@ function handleFileUpload(event) {
         const resolvedVeh = rawVeh ? resolveVehicleByNameOrId(rawVeh).id : "";
         const rawHwyCell = row["高速使用"] !== undefined ? row["高速使用"] : row["行き高速"];
         const pref = parseHighwayCellPref(rawHwyCell);
+        const rawTarget = row["指定着時間"] !== undefined ? row["指定着時間"] : row["到着指定時間"];
+        const rawReady = row["荷物出来上がり時間"] !== undefined
+          ? row["荷物出来上がり時間"]
+          : (row["出来上がり時間"] !== undefined ? row["出来上がり時間"] : row["出来上がり"]);
         return {
           name: String(row["納品先名称"] || row["名称"] || row["地点名"] || `地点${i + 1}`).trim(),
           address: String(row["住所"] || "").trim(),
           loadQty: parseFloat(row["荷量"] || row["積載量"] || row["個数"] || "0") || 0,
           stayMin: parseInt(row["滞在時間_分"] || row["滞在時間"] || row["滞在時間(分)"] || "20", 10) || 0,
-          targetTime: String(row["指定着時間"] || row["到着指定時間"] || "").trim(),
-          readyTime: String(row["荷物出来上がり時間"] || row["出来上がり時間"] || row["出来上がり"] || "").trim(),
+          targetTime: normalizeTimeCell(rawTarget),
+          readyTime: normalizeTimeCell(rawReady),
           courseCode: String(row["コース"] || "").trim(),
           vehicleClass: resolvedVeh,
           materialType: String(row["マテハン種別"] || row["マテハン"] || "").trim(),
