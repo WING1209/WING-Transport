@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>配送ルート・稼働時間シミュレーター Ver3.8</title>
+<title>配送ルート・稼働時間シミュレーター Ver3.9</title>
 <!-- Excel / CSV 解析用ライブラリ (SheetJS) -->
 <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
 <!-- 地図表示用ライブラリ (Leaflet) -->
@@ -831,7 +831,7 @@ body.preparing-batch-print #batchPrintContainer {
 
 <header>
   <h1>
-    配送ルート・稼働時間シミュレーター <span style="font-size:0.75rem; color:#94a3b8;">Ver3.8</span>
+    配送ルート・稼働時間シミュレーター <span style="font-size:0.75rem; color:#94a3b8;">Ver3.9</span>
     <span class="badge" id="modeBadge">デモシミュレーター稼働中</span>
     <span class="badge-quota" id="quotaBadge">本日 API 利用: 0 / 100 回</span>
   </h1>
@@ -904,6 +904,11 @@ body.preparing-batch-print #batchPrintContainer {
           <span>■ 車庫地を加味した配車(最終配送後、起点経由より近い登録車庫があれば直接帰庫)</span>
         </label>
       </div>
+
+      <label style="display:flex; gap:8px; align-items:flex-start; cursor:pointer; color:#e2e8f0; margin:0 0 10px 0;">
+        <input type="checkbox" id="flagConsolidate" onchange="onFlagChange()" style="width:16px; height:16px; margin-top:2px; accent-color:var(--warn);" />
+        <span>■ ムダ削減(近隣順に並べ替え・コース統合で台数削減・訪問順の入替最適化)</span>
+      </label>
 
       <!-- 車格×マテハン上限マトリクス -->
       <div style="border-top: 1px dashed rgba(148, 163, 184, 0.35); padding-top: 8px;">
@@ -1169,7 +1174,7 @@ body.preparing-batch-print #batchPrintContainer {
       <div class="print-only-header">
         <div>
           <h1 id="printCourseTitle">配送運行指示書・ルートシミュレーション</h1>
-          <div style="font-size: 8pt; color: #000000;">作成ツール: 配送ルート・稼働時間シミュレーター Ver3.8</div>
+          <div style="font-size: 8pt; color: #000000;">作成ツール: 配送ルート・稼働時間シミュレーター Ver3.9</div>
         </div>
         <div class="print-meta" id="printMetaInfo">
           運行日: ----/--/-- | 車格:4t車(上限22)
@@ -1272,6 +1277,7 @@ const DEFAULT_MASTER = {
   ],
   selectedAutoGarageId: "g_yashio",
   mixedLoad: true,
+  consolidate: true,
   useNearestGarage: false,
   departures: [
     { id: "d_yashio", name: "八潮常温センター", address: "埼玉県八潮市新町39-2" }
@@ -1443,6 +1449,7 @@ function loadMasterSettings() {
         garages: Array.isArray(parsed.garages) && parsed.garages.length > 0 ? parsed.garages : DEFAULT_MASTER.garages,
         departures: Array.isArray(parsed.departures) ? parsed.departures : DEFAULT_MASTER.departures,
         mixedLoad: parsed.mixedLoad !== false,
+        consolidate: parsed.consolidate !== false,
         useNearestGarage: Boolean(parsed.useNearestGarage)
       };
     }
@@ -3518,16 +3525,18 @@ function downloadSampleCSV() {
 
 // CSVの高速欄を「use（使用）」「avoid（不使用）」「auto（空白＝お任せ）」に3値解析
 // ==========================================
-// Ver3.8 追加機能: フラグ / 出発地点・車庫登録 / 高速区間編集
+// Ver3.9 追加機能: フラグ / 出発地点・車庫登録 / 高速区間編集
 // ==========================================
 function syncFlagUI() {
   document.getElementById("flagMixedLoad").checked = masterSettings.mixedLoad !== false;
   document.getElementById("flagNearestGarage").checked = Boolean(masterSettings.useNearestGarage);
+  document.getElementById("flagConsolidate").checked = masterSettings.consolidate !== false;
 }
 
 function onFlagChange() {
   masterSettings.mixedLoad = document.getElementById("flagMixedLoad").checked;
   masterSettings.useNearestGarage = document.getElementById("flagNearestGarage").checked;
+  masterSettings.consolidate = document.getElementById("flagConsolidate").checked;
   saveMasterSettings();
 }
 
@@ -3863,6 +3872,33 @@ async function handleAutoCourseCSV(event) {
         return 0;
       });
 
+      // 時間指定なしの納品先は起点から近隣順に並べ替え、近い店舗を同じ便へ集約しやすくする
+      if (masterSettings.consolidate !== false) {
+        const hg0 = resolveLocationDemo(hubAddress);
+        const groups = new Map();
+        deliveries.forEach(d => { const k = d.courseCode || ""; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(d); });
+        const ordered = [];
+        groups.forEach(list => {
+          const fixed = list.filter(d => d.targetTime || d.readyTime);
+          const free = list.filter(d => !d.targetTime && !d.readyTime);
+          let cur = hg0;
+          const chain = [];
+          while (free.length) {
+            let bi = 0, bd = Infinity;
+            free.forEach((d, i) => {
+              const g = resolveLocationDemo(d.address);
+              const km = calcHaversineKm(cur.lat, cur.lng, g.lat, g.lng);
+              if (km < bd) { bd = km; bi = i; }
+            });
+            const nx = free.splice(bi, 1)[0];
+            chain.push(nx);
+            cur = resolveLocationDemo(nx.address);
+          }
+          ordered.push(...fixed, ...chain);
+        });
+        deliveries.splice(0, deliveries.length, ...ordered);
+      }
+
       const startTimeStr = document.getElementById("startTime").value || "07:00";
       const highwayMode = document.getElementById("highwayMode").value;
       const stayMode = document.getElementById("stayMode").value;
@@ -3950,37 +3986,74 @@ async function handleAutoCourseCSV(event) {
       let currentTrips = [];
       let currentCourseMeta = null;
 
-      const finalizeCurrentCourse = async () => {
-        if (currentTrips.length === 0 || !currentCourseMeta) return;
-        currentTrips = await mergeTripsPass(currentTrips, currentCourseMeta, currentCourseMeta.maxCap);
-        const fin = await evalTrips(currentTrips, currentCourseMeta, currentCourseMeta.maxCap);
-        const confirmedRes = fin.res;
-        const mixedTrips = currentTrips.filter(t => t.length >= 2).length;
-        const codePrefix = currentCourseMeta.courseCode ? `[${currentCourseMeta.courseCode}] ` : "";
-        const mixLabel = mixedTrips > 0 ? `・混載${mixedTrips}便` : "";
-        autoGeneratedCourses.push({
-          courseTitle: `${codePrefix}自動編成_コース${autoGeneratedCourses.length + 1} (${currentCourseMeta.vehicleLabel}/${currentTrips.length}運行${mixLabel})`,
-          courseCode: currentCourseMeta.courseCode,
-          vehicleClass: currentCourseMeta.vehicleClass,
-          vehicleLabel: currentCourseMeta.vehicleLabel,
-          materialId: currentCourseMeta.materialId,
-          materialType: currentCourseMeta.materialType,
-          maxCap: currentCourseMeta.maxCap,
-          tripCount: currentTrips.length,
-          mixedTripCount: mixedTrips,
-          storeCount: currentTrips.reduce((s, t) => s + t.length, 0),
-          trips: currentTrips,
+      const optOn = masterSettings.consolidate !== false;
+
+      const makeRecord = async (trips, meta) => {
+        const fin = await evalTrips(trips, meta, meta.maxCap);
+        const r = fin.res;
+        const totalLoad = trips.reduce((s, t) => s + sumLoad(t), 0);
+        return {
+          courseTitle: "",
+          courseCode: meta.courseCode,
+          vehicleClass: meta.vehicleClass,
+          vehicleLabel: meta.vehicleLabel,
+          materialId: meta.materialId,
+          materialType: meta.materialType,
+          maxCap: meta.maxCap,
+          tripCount: trips.length,
+          mixedTripCount: trips.filter(t => t.length >= 2).length,
+          storeCount: trips.reduce((s, t) => s + t.length, 0),
+          fillRate: Math.round(totalLoad / (trips.length * meta.maxCap) * 100),
+          trips,
           stops: fin.stops,
           garage: fin.garage,
           endAtGarage: fin.endAtGarage,
-          totalRestraintMin: confirmedRes.totalRestraintMin,
-          totalDistKm: confirmedRes.totalDistKm,
-          totalTollYen: confirmedRes.totalTollYen,
-          segInfo: confirmedRes.segments.map(sg => ({ useHwy: sg.useHwy, roadKm: sg.roadKm, driveMin: sg.driveMin, tollYen: sg.tollYen })),
-          maxTripLoad: confirmedRes.loadSummary.maxTripLoad,
-          isOverload: confirmedRes.loadSummary.isOverload,
-          isApiCalculated: false
-        });
+          totalRestraintMin: r.totalRestraintMin,
+          totalDistKm: r.totalDistKm,
+          totalTollYen: r.totalTollYen,
+          segInfo: r.segments.map(sg => ({ useHwy: sg.useHwy, roadKm: sg.roadKm, driveMin: sg.driveMin, tollYen: sg.tollYen })),
+          maxTripLoad: r.loadSummary.maxTripLoad,
+          isOverload: r.loadSummary.isOverload,
+          isApiCalculated: false,
+          _meta: { ...meta }
+        };
+      };
+
+      const retitle = () => autoGeneratedCourses.forEach((c, i) => {
+        const codePrefix = c.courseCode ? `[${c.courseCode}] ` : "";
+        const mixLabel = c.mixedTripCount > 0 ? `・混載${c.mixedTripCount}便` : "";
+        c.courseTitle = `${codePrefix}自動編成_コース${i + 1} (${c.vehicleLabel}/${c.tripCount}運行${mixLabel})`;
+      });
+
+      // 訪問順の最適化: 隣接入替で拘束時間が短くなる場合のみ採用(時間枠・上限は維持)
+      const optimizeOrder = async (trips, meta) => {
+        if (!optOn) return trips;
+        let bestMin = (await evalTrips(trips, meta, meta.maxCap)).res.totalRestraintMin;
+        for (let pass = 0; pass < 3; pass++) {
+          let improved = false;
+          for (let ti = 0; ti < trips.length; ti++) {
+            for (let p = 0; p < trips[ti].length - 1; p++) {
+              const nt = trips[ti].slice();
+              [nt[p], nt[p + 1]] = [nt[p + 1], nt[p]];
+              const cand = trips.map((t, k) => k === ti ? nt : t);
+              const r = await evalTrips(cand, meta, meta.maxCap);
+              if (isWithinLimits(r.res) && r.res.totalRestraintMin < bestMin) {
+                bestMin = r.res.totalRestraintMin;
+                trips = cand;
+                improved = true;
+              }
+            }
+          }
+          if (!improved) break;
+        }
+        return trips;
+      };
+
+      const finalizeCurrentCourse = async () => {
+        if (currentTrips.length === 0 || !currentCourseMeta) return;
+        currentTrips = await mergeTripsPass(currentTrips, currentCourseMeta, currentCourseMeta.maxCap);
+        currentTrips = await optimizeOrder(currentTrips, currentCourseMeta);
+        autoGeneratedCourses.push(await makeRecord(currentTrips, currentCourseMeta));
       };
 
       for (let i = 0; i < deliveries.length; i++) {
@@ -4044,12 +4117,74 @@ async function handleAutoCourseCSV(event) {
       }
 
       await finalizeCurrentCourse();
+
+      // コース統合: 台数(コース数)を減らせるよう、小さいコースの店舗を他コースの余力へ移す
+      let removedCourses = 0;
+      if (optOn && autoGeneratedCourses.length > 1) {
+        let progress = true;
+        while (progress && autoGeneratedCourses.length > 1) {
+          progress = false;
+          const order = autoGeneratedCourses.map((_, i) => i)
+            .sort((x, y) => autoGeneratedCourses[x].storeCount - autoGeneratedCourses[y].storeCount);
+          for (const si of order) {
+            const flat = autoGeneratedCourses[si].trips.flat();
+            const work = autoGeneratedCourses.map(c => c.trips.map(t => [...t]));
+            const wMeta = autoGeneratedCourses.map(c => ({ ...c._meta }));
+            const baseMin = autoGeneratedCourses.map(c => c.totalRestraintMin);
+            const touched = new Set();
+            let ok = true;
+            for (const item of flat) {
+              let best = null;
+              for (let ci = 0; ci < autoGeneratedCourses.length; ci++) {
+                if (ci === si) continue;
+                const meta = wMeta[ci];
+                if (meta.vehicleClass !== item.vehicleClass) continue;
+                if (item.courseCode && meta.courseCode && item.courseCode !== meta.courseCode) continue;
+                const cap = Math.min(meta.maxCap, item.resolvedCap);
+                const tr = work[ci];
+                const options = [];
+                tr.forEach((t, ti) => {
+                  if (sumLoad(t) + item.loadQty > cap) return;
+                  for (let pos = 0; pos <= t.length; pos++) {
+                    const nt = [...t.slice(0, pos), item, ...t.slice(pos)];
+                    options.push(tr.map((x, k) => k === ti ? nt : x));
+                  }
+                });
+                if (tr.length < maxTripsLimit) options.push([...tr, [item]]);
+                for (const cand of options) {
+                  const r = await evalTrips(cand, { ...meta, maxCap: cap }, cap);
+                  if (!isWithinLimits(r.res)) continue;
+                  const delta = r.res.totalRestraintMin - baseMin[ci];
+                  if (!best || delta < best.delta) best = { ci, trips: cand, cap, delta };
+                }
+              }
+              if (!best) { ok = false; break; }
+              work[best.ci] = best.trips;
+              wMeta[best.ci].maxCap = best.cap;
+              if (!wMeta[best.ci].courseCode && item.courseCode) wMeta[best.ci].courseCode = item.courseCode;
+              baseMin[best.ci] += best.delta;
+              touched.add(best.ci);
+            }
+            if (!ok) continue;
+            for (const ci of touched) {
+              let tr = await mergeTripsPass(work[ci], wMeta[ci], wMeta[ci].maxCap);
+              tr = await optimizeOrder(tr, wMeta[ci]);
+              autoGeneratedCourses[ci] = await makeRecord(tr, wMeta[ci]);
+            }
+            autoGeneratedCourses = autoGeneratedCourses.filter((_, i) => i !== si);
+            removedCourses++;
+            progress = true;
+            break;
+          }
+        }
+      }
+      retitle();
       const mixTotal = autoGeneratedCourses.reduce((s, c) => s + (c.mixedTripCount || 0), 0);
       renderGeneratedCoursesUI();
       if (autoGeneratedCourses.length > 0) {
         applyGeneratedCourse(0, true);
       }
-      alert(`全${deliveries.length}件から、コース指定・車格別マテハン上限・上限${masterSettings.maxWorkHours}h・上限${masterSettings.maxDistKm}km・最大${maxTripsLimit}運行・高速お任せ判定(距離＋時間)・出来上がり時間待機を考慮し【${autoGeneratedCourses.length}コース】を自動編成しました。` + (mixTotal > 0 ? `\n混載便: ${mixTotal}便(混載は1運行としてカウント)` : "") + regMsg);
+      alert(`全${deliveries.length}件から、コース指定・車格別マテハン上限・上限${masterSettings.maxWorkHours}h・上限${masterSettings.maxDistKm}km・最大${maxTripsLimit}運行・高速お任せ判定(距離＋時間)・出来上がり時間待機を考慮し【${autoGeneratedCourses.length}コース】を自動編成しました。` + (mixTotal > 0 ? `\n混載便: ${mixTotal}便(混載は1運行としてカウント)` : "") + (removedCourses > 0 ? `\nコース統合により${removedCourses}コース削減しました。` : "") + regMsg);
     } catch (err) {
       alert("自動コース組みエラー: " + err.message);
     }
@@ -4113,6 +4248,7 @@ function renderGeneratedCoursesUI() {
     const singleApiBtnLabel = c.isApiCalculated ? "API再計算" : "このコースをAPI計算";
     const extraTags = [
       c.mixedTripCount ? `<span class="tag-load">混載${c.mixedTripCount}便 / ${c.storeCount || ""}店舗を${c.tripCount}運行(上限${masterSettings.maxTrips})</span>` : "",
+      c.fillRate !== undefined ? `<span class="tag-load">積載率${c.fillRate}%</span>` : "",
       c.endAtGarage ? `<span class="tag-local">車庫直帰</span>` : "",
       c.hwyDirty ? `<span class="tag-late">高速変更未反映</span>` : ""
     ].join(" ");
@@ -4363,7 +4499,7 @@ async function printAllGeneratedCourses() {
         <div class="batch-header">
           <div>
             <h1>運行指示書: ${escapeHtml(course.courseTitle)} (${i + 1} / ${autoGeneratedCourses.length}) ${simResult.usedGoogleApi ? "[API動線反映]" : ""}</h1>
-            <div style="font-size: 7.8pt; color: #000000;">作成ツール: 配送ルート・稼働時間シミュレーター Ver3.8</div>
+            <div style="font-size: 7.8pt; color: #000000;">作成ツール: 配送ルート・稼働時間シミュレーター Ver3.9</div>
           </div>
           <div class="batch-meta">
             運行日付: ${runDate} | 車格: ${vehicleSettings.label} (${vehicleSettings.materialName}上限${vehicleSettings.maxCap}) | 稼働上限:${masterSettings.maxWorkHours}h / 距離上限:${masterSettings.maxDistKm}km
