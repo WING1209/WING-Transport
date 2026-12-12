@@ -927,7 +927,13 @@ body.preparing-batch-print #batchPrintContainer {
           <label>■ 店着 遅れ許容(分 / 0=店着予定に必着)</label>
           <input type="number" id="masterLateTol" value="0" min="0" max="120" step="5" onchange="onMasterParamChange()" />
         </div>
-        <div></div>
+        <div>
+          <label>■ 1車両あたり最低運行数(自動組みで考慮)</label>
+          <select id="masterMinTrips" onchange="onMasterParamChange()">
+            <option value="1">1運行</option><option value="2" selected>2運行</option><option value="3">3運行</option><option value="4">4運行</option><option value="5">5運行</option>
+            <option value="6">6運行</option><option value="7">7運行</option><option value="8">8運行</option><option value="9">9運行</option><option value="10">10運行</option>
+          </select>
+        </div>
       </div>
       <div class="grid-4" style="margin-bottom: 10px;">
         <div>
@@ -1348,6 +1354,7 @@ const DEFAULT_MASTER = {
   localSpeedKmh: 24,
   hwySpeedKmh: 42,
   demoBufferPct: 10,
+  minTrips: 2,
   calibCount: 0,
   earliestStart: "06:00",
   earlyTolMin: 30,
@@ -1817,6 +1824,7 @@ function loadMasterSettings() {
         autoStartTime: parsed.autoStartTime !== false,
         hwySpeedKmh: (parsed.hwySpeedKmh === undefined || (Number(parsed.hwySpeedKmh) === 62 && !parsed.calibCount)) ? DEFAULT_MASTER.hwySpeedKmh : Number(parsed.hwySpeedKmh),
         demoBufferPct: parsed.demoBufferPct !== undefined ? Number(parsed.demoBufferPct) : DEFAULT_MASTER.demoBufferPct,
+        minTrips: Math.min(10, Math.max(1, parseInt(parsed.minTrips, 10) || DEFAULT_MASTER.minTrips)),
         earliestStart: /^\d{1,2}:\d{2}$/.test(parsed.earliestStart || "") ? parsed.earliestStart : DEFAULT_MASTER.earliestStart,
         earlyTolMin: parsed.earlyTolMin !== undefined ? Number(parsed.earlyTolMin) : DEFAULT_MASTER.earlyTolMin,
         lateTolMin: parsed.lateTolMin !== undefined ? Number(parsed.lateTolMin) : DEFAULT_MASTER.lateTolMin
@@ -1848,6 +1856,7 @@ function renderMasterUI() {
   document.getElementById("masterHwyThresholdKm").value = masterSettings.hwyThresholdKm || 22;
   document.getElementById("masterEarliestStart").value = masterSettings.earliestStart || "06:00";
   document.getElementById("masterEarlyTol").value = masterSettings.earlyTolMin;
+  document.getElementById("masterMinTrips").value = String(masterSettings.minTrips || 2);
   document.getElementById("masterRoadFactor").value = getRoadFactor();
   document.getElementById("masterLocalSpeed").value = getLocalSpeed();
   document.getElementById("masterHwySpeed").value = getHwySpeed();
@@ -1986,6 +1995,7 @@ function onMasterParamChange() {
   masterSettings.localSpeedKmh = parseFloat(document.getElementById("masterLocalSpeed").value || "24") || 24;
   masterSettings.hwySpeedKmh = parseFloat(document.getElementById("masterHwySpeed").value || "42") || 42;
   masterSettings.demoBufferPct = Math.max(0, parseFloat(document.getElementById("masterDemoBuffer").value || "10") || 0);
+  masterSettings.minTrips = Math.min(10, Math.max(1, parseInt(document.getElementById("masterMinTrips").value || "2", 10) || 2));
   masterSettings.earlyTolMin = Math.max(0, parseInt(document.getElementById("masterEarlyTol").value || "30", 10) || 0);
   masterSettings.lateTolMin = Math.max(0, parseInt(document.getElementById("masterLateTol").value || "0", 10) || 0);
   saveMasterSettings();
@@ -4417,33 +4427,13 @@ async function handleAutoCourseCSV(event) {
       );
 
       const mixOn = masterSettings.mixedLoad !== false;
+      const minTripsEff = Math.max(1, Math.min(Number(masterSettings.minTrips) || 2, maxTripsLimit));
       const nearGarageOn = Boolean(masterSettings.useNearestGarage) && masterSettings.garages.length > 0;
       const estRoad = (p1, p2) => Math.max(1.5, Math.round(calcHaversineKm(p1.lat, p1.lng, p2.lat, p2.lng) * getRoadFactor() * 10) / 10);
       const sumLoad = (t) => t.reduce((s, d) => s + d.loadQty, 0);
       const byTime = (x, y) => (x.targetTime && y.targetTime) ? x.targetTime.localeCompare(y.targetTime) : 0;
 
-      const planFor = (trips) => {
-        const lastTrip = trips[trips.length - 1];
-        const lastDel = lastTrip[lastTrip.length - 1];
-        if (nearGarageOn && lastDel) {
-          const lg = resolveLocationDemo(lastDel.address);
-          const hg = resolveLocationDemo(hubAddress);
-          let best = null;
-          masterSettings.garages.forEach(g => {
-            const km = estRoad(lg, resolveLocationDemo(g.address));
-            if (!best || km < best.km) best = { g, km };
-          });
-          const viaHubKm = estRoad(lg, hg) + (garage.useRet ? garage.retKm : 0);
-          if (best && best.km < viaHubKm) {
-            const min = Math.max(5, Math.round(best.km / getLocalSpeed() * 60));
-            return {
-              endAtGarage: true,
-              garage: { ...garage, useRet: true, retName: `${best.g.name}(帰庫)`, retAddress: best.g.address, retMin: min, retKm: best.km }
-            };
-          }
-        }
-        return { endAtGarage: false, garage };
-      };
+      const planFor = (trips) => planGarageForTrips(trips, hubAddress, garage);
 
       // コースごとの指定着時間・出来上がり時間から最適出発時刻を逆算しつつ評価する
       const evalCache = new Map();
@@ -4489,7 +4479,7 @@ async function handleAutoCourseCSV(event) {
 
       const mergeTripsPass = async (trips, meta, cap) => {
         let changed = true;
-        while (mixOn && changed && trips.length > 1) {
+        while (mixOn && changed && trips.length > Math.max(1, minTripsEff)) {
           changed = false;
           outer: for (let a = 0; a < trips.length; a++) {
             for (let b = a + 1; b < trips.length; b++) {
@@ -4546,12 +4536,7 @@ async function handleAutoCourseCSV(event) {
         };
       };
 
-      const retitle = () => autoGeneratedCourses.forEach((c, i) => {
-        const codePrefix = c.courseCode ? `[${c.courseCode}] ` : "";
-        const mixLabel = c.mixedTripCount > 0 ? `・混載${c.mixedTripCount}便` : "";
-        const lateLabel = c.lateCount > 0 ? ` ⚠店着遅れ${c.lateCount}件` : "";
-        c.courseTitle = `${codePrefix}自動編成_コース${i + 1} (${c.startTime}発/${c.vehicleLabel}/${c.tripCount}運行${mixLabel})${lateLabel}`;
-      });
+      const retitle = () => retitleGeneratedCourses();
 
       const optimizeOrder = async (trips, meta) => {
         if (!optOn) return trips;
@@ -4598,6 +4583,15 @@ async function handleAutoCourseCSV(event) {
             if (!currentCourseMeta.courseCode && item.courseCode) currentCourseMeta.courseCode = item.courseCode;
           };
 
+          // 最低運行数に満たない間は、既存便へ混載せず新しい運行(便)を優先して追加する
+          if (currentTrips.length < minTripsEff && currentTrips.length < maxTripsLimit) {
+            const rNew = await evalTrips([...currentTrips, [item]], item, effectiveCap);
+            if (isWithinLimits(rNew.res)) {
+              currentTrips = [...currentTrips, [item]];
+              adoptCourseInfo();
+              continue;
+            }
+          }
           let best = null;
           const tripIdxList = mixOn ? currentTrips.map((_, k) => k) : [currentTrips.length - 1];
           for (const ti of tripIdxList) {
@@ -4651,7 +4645,11 @@ async function handleAutoCourseCSV(event) {
         while (progress && autoGeneratedCourses.length > 1) {
           progress = false;
           const order = autoGeneratedCourses.map((_, i) => i)
-            .sort((x, y) => autoGeneratedCourses[x].storeCount - autoGeneratedCourses[y].storeCount);
+            .sort((x, y) => {
+              const ux = autoGeneratedCourses[x].tripCount < minTripsEff ? 0 : 1;
+              const uy = autoGeneratedCourses[y].tripCount < minTripsEff ? 0 : 1;
+              return (ux - uy) || (autoGeneratedCourses[x].storeCount - autoGeneratedCourses[y].storeCount);
+            });
           for (let oi = 0; oi < order.length; oi++) {
             const si = order[oi];
             setProgress(Math.min(96, 70 + removedCourses * 3 + 18 * (oi / order.length)), `コース統合を検討中… (現在${autoGeneratedCourses.length}コース)`);
@@ -4684,7 +4682,8 @@ async function handleAutoCourseCSV(event) {
                   const r = await evalTrips(cand, { ...meta, maxCap: cap }, cap);
                   if (!isWithinLimits(r.res)) continue;
                   const delta = r.res.totalRestraintMin - baseMin[ci];
-                  if (!best || delta < best.delta) best = { ci, trips: cand, cap, delta };
+                  const score = delta + Math.max(0, minTripsEff - cand.length) * 45;
+                  if (!best || score < best.score) best = { ci, trips: cand, cap, delta, score };
                 }
               }
               if (!best) { ok = false; break; }
@@ -4711,6 +4710,8 @@ async function handleAutoCourseCSV(event) {
       await uiTick(true);
       retitle();
       const mixTotal = autoGeneratedCourses.reduce((s, c) => s + (c.mixedTripCount || 0), 0);
+      const underMinCount = autoGeneratedCourses.filter(c => c.tripCount < minTripsEff).length;
+      const minMsg = `\n\n【最低運行数】1車両あたり${minTripsEff}運行以上で編成` + (underMinCount > 0 ? `(達成できないコースが${underMinCount}件あり、コース名に「⚠最低運行数未満」と表示)` : "(全コース達成)");
       renderGeneratedCoursesUI();
       if (autoGeneratedCourses.length > 0) {
         applyGeneratedCourse(0, true);
@@ -4721,7 +4722,7 @@ async function handleAutoCourseCSV(event) {
         : "\n\n店着予定時間はすべて間に合っています。";
       setProgress(100, "完了");
       hideProgress();
-      alert(`全${deliveries.length}件から、指定着時間からの出発逆算・車格別マテハン上限・上限${masterSettings.maxWorkHours}h・上限${masterSettings.maxDistKm}km・最大${maxTripsLimit}運行を考慮し【${autoGeneratedCourses.length}コース】を自動編成しました。` + (mixTotal > 0 ? `\n混載便: ${mixTotal}便(混載は1運行としてカウント)` : "") + (removedCourses > 0 ? `\nコース統合により${removedCourses}コース削減しました。` : "") + timeMsg + geoMsg + lateMsg + regMsg);
+      alert(`全${deliveries.length}件から、指定着時間からの出発逆算・車格別マテハン上限・上限${masterSettings.maxWorkHours}h・上限${masterSettings.maxDistKm}km・最大${maxTripsLimit}運行を考慮し【${autoGeneratedCourses.length}コース】を自動編成しました。` + (mixTotal > 0 ? `\n混載便: ${mixTotal}便(混載は1運行としてカウント)` : "") + (removedCourses > 0 ? `\nコース統合により${removedCourses}コース削減しました。` : "") + timeMsg + geoMsg + minMsg + lateMsg + regMsg);
     } catch (err) {
       hideProgress();
       try { renderGeneratedCoursesUI(); } catch (e2) {}
@@ -4733,10 +4734,269 @@ async function handleAutoCourseCSV(event) {
   reader.readAsArrayBuffer(file);
 }
 
+// ==========================================
+// 組み換え専用アプリ(WING transport HUB)連携
+// ==========================================
+const HUB_URL = "https://wing1209.github.io/-WING-transport-HUB/";
+const HUB_TRANSFER_KEY = "wing_hub_transfer_v1";
+const HUB_RETURN_KEY = "wing_hub_return_v1";
+let _hubWin = null;
+let _lastImportedHubStamp = 0;
+
+// 近い車庫へ直帰するかの判定(自動コース組みと組み換えアプリで共通)
+function planGarageForTrips(trips, hubAddress, garage) {
+  const nearGarageOn = Boolean(masterSettings.useNearestGarage) && (masterSettings.garages || []).length > 0;
+  const lastTrip = trips[trips.length - 1];
+  const lastDel = lastTrip ? lastTrip[lastTrip.length - 1] : null;
+  const estRoad = (p1, p2) => Math.max(1.5, Math.round(calcHaversineKm(p1.lat, p1.lng, p2.lat, p2.lng) * getRoadFactor() * 10) / 10);
+  if (nearGarageOn && lastDel) {
+    const lg = resolveLocationDemo(lastDel.address);
+    const hg = resolveLocationDemo(hubAddress);
+    let best = null;
+    masterSettings.garages.forEach(g => {
+      const km = estRoad(lg, resolveLocationDemo(g.address));
+      if (!best || km < best.km) best = { g, km };
+    });
+    const viaHubKm = estRoad(lg, hg) + (garage.useRet ? garage.retKm : 0);
+    if (best && best.km < viaHubKm) {
+      const min = Math.max(5, Math.round(best.km / getLocalSpeed() * 60));
+      return {
+        endAtGarage: true,
+        garage: { ...garage, useRet: true, retName: `${best.g.name}(帰庫)`, retAddress: best.g.address, retMin: min, retKm: best.km }
+      };
+    }
+  }
+  return { endAtGarage: false, garage };
+}
+
+// コース定義(便ごとの納品先リスト)から、距離・拘束・高速料金・遅延などを計算する(デモ計算)
+async function computeCourseRecord(def, ctx) {
+  const trips = (def.trips || []).filter(t => t && t.length);
+  if (trips.length === 0) return null;
+  const flat = trips.flat();
+  const caps = flat.map(d => Number(d.resolvedCap)).filter(x => x > 0);
+  const maxCap = caps.length ? Math.min(...caps) : (def.maxCap || 22);
+  const tollMult = def.tollMult || flat[0].tollMult || 1.2;
+  const plan = planGarageForTrips(trips, ctx.hubAddress, ctx.garage);
+  const stops = buildStopsFromTrips(ctx.hubName, ctx.hubAddress, trips, plan.endAtGarage);
+  const base = {
+    startTimeStr: def.startTime || ctx.fallbackStart,
+    highwayMode: ctx.highwayMode,
+    stayMode: ctx.stayMode,
+    uniformStay: ctx.uniformStay,
+    vehicleMult: tollMult,
+    maxCap,
+    breakRuleMode: ctx.breakRuleMode,
+    garage: plan.garage,
+    useGoogleApi: false,
+    apiKey: ""
+  };
+  let start = def.startTime || ctx.fallbackStart;
+  if (ctx.autoStart && !def.fixStart) start = await computeOptimalStartTimeStr(stops, base, ctx.fallbackStart);
+  const r = await calculateCourseSchedule(stops, { ...base, startTimeStr: start });
+  const totalLoad = flat.reduce((s, d) => s + (d.loadQty || 0), 0);
+  const first = flat[0];
+  return {
+    courseTitle: def.courseTitle || "",
+    startTime: start,
+    courseCode: def.courseCode || first.courseCode || "",
+    vehicleClass: def.vehicleClass || first.vehicleClass,
+    vehicleLabel: def.vehicleLabel || first.vehicleLabel,
+    materialId: def.materialId || first.materialId,
+    materialType: def.materialType || first.materialType,
+    maxCap,
+    tripCount: trips.length,
+    mixedTripCount: trips.filter(t => t.length >= 2).length,
+    storeCount: flat.length,
+    fillRate: Math.round(totalLoad / (trips.length * maxCap) * 100),
+    trips,
+    stops,
+    garage: plan.garage,
+    endAtGarage: plan.endAtGarage,
+    totalRestraintMin: r.totalRestraintMin,
+    totalDistKm: r.totalDistKm,
+    totalTollYen: r.totalTollYen,
+    segInfo: r.segments.map(sg => ({ useHwy: sg.useHwy, roadKm: sg.roadKm, driveMin: sg.driveMin, tollYen: sg.tollYen })),
+    maxTripLoad: r.loadSummary.maxTripLoad,
+    tripLoads: r.loadSummary.tripLoads,
+    isOverload: r.loadSummary.isOverload,
+    lateCount: r.lateCount || 0,
+    lateNames: r.timelineEvents.filter(e => e.isLate).map(e => `${e.name}(+${e.lateDiff}分)`),
+    isApiCalculated: false,
+    timeline: r.timelineEvents.filter(e => e.type === "stop").map(e => ({
+      name: e.name, role: e.roleType, arr: e.rawArrMin, dep: e.depMin, wait: e.waitMin,
+      status: e.statusTag, late: !!e.isLate, lateDiff: e.lateDiff || 0, target: e.targetWindowText || ""
+    })),
+    _meta: { courseCode: def.courseCode || first.courseCode || "", vehicleClass: def.vehicleClass || first.vehicleClass, vehicleLabel: def.vehicleLabel || first.vehicleLabel, materialId: def.materialId || first.materialId, materialType: def.materialType || first.materialType, maxCap, tollMult }
+  };
+}
+
+function getCourseContext() {
+  return {
+    hubName: document.getElementById("hubNameInput").value.trim() || "起点センター",
+    hubAddress: document.getElementById("hubAddressInput").value.trim() || "埼玉県八潮市新町39-2",
+    garage: getGarageConfig(),
+    highwayMode: document.getElementById("highwayMode").value,
+    stayMode: document.getElementById("stayMode").value,
+    uniformStay: parseInt(document.getElementById("uniformStayMin").value || "0", 10),
+    breakRuleMode: document.getElementById("breakRuleMode").value,
+    fallbackStart: masterSettings.earliestStart || "06:00",
+    autoStart: masterSettings.autoStartTime !== false
+  };
+}
+
+function getMinTripsEff() {
+  return Math.max(1, Math.min(Number(masterSettings.minTrips) || 2, Number(masterSettings.maxTrips) || 3));
+}
+
+function retitleGeneratedCourses() {
+  const minEff = getMinTripsEff();
+  autoGeneratedCourses.forEach((c, i) => {
+    const codePrefix = c.courseCode ? `[${c.courseCode}] ` : "";
+    const mixLabel = c.mixedTripCount > 0 ? `・混載${c.mixedTripCount}便` : "";
+    const lateLabel = c.lateCount > 0 ? ` ⚠店着遅れ${c.lateCount}件` : "";
+    const minLabel = c.tripCount < minEff ? ` ⚠最低運行数未満` : "";
+    c.courseTitle = `${codePrefix}自動編成_コース${i + 1} (${c.startTime}発/${c.vehicleLabel}/${c.tripCount}運行${mixLabel})${lateLabel}${minLabel}`;
+  });
+}
+
+function buildHubPayload() {
+  const ctx = getCourseContext();
+  const courses = autoGeneratedCourses.map(c => ({
+    courseTitle: c.courseTitle,
+    courseCode: c.courseCode || "",
+    vehicleClass: c.vehicleClass,
+    vehicleLabel: c.vehicleLabel,
+    materialId: c.materialId,
+    materialType: c.materialType,
+    maxCap: c.maxCap,
+    tollMult: c._meta ? c._meta.tollMult : undefined,
+    startTime: c.startTime,
+    isApiCalculated: !!c.isApiCalculated,
+    trips: c.trips.map(t => t.map(d => ({ ...d })))
+  }));
+  const addrs = new Set([ctx.hubAddress]);
+  courses.forEach(c => c.trips.flat().forEach(d => addrs.add(String(d.address || "").trim())));
+  (masterSettings.garages || []).forEach(g => addrs.add(String(g.address || "").trim()));
+  (masterSettings.departures || []).forEach(g => addrs.add(String(g.address || "").trim()));
+  const geo = {};
+  addrs.forEach(a => { if (a && realGeo.has(a)) geo[a] = realGeo.get(a); });
+  return {
+    format: "wing-hub-v1",
+    createdAt: Date.now(),
+    context: { ...ctx, settings: JSON.parse(JSON.stringify(masterSettings)), geo },
+    courses
+  };
+}
+
+function openRegroupHub() {
+  if (autoGeneratedCourses.length === 0) return alert("先にCSVで自動コース組みを実行してください。");
+  const payload = buildHubPayload();
+  try {
+    localStorage.setItem(HUB_TRANSFER_KEY, JSON.stringify(payload));
+  } catch (e) {
+    alert("ブラウザ保存に失敗しました(データが大きい可能性)。\n「組み換え用JSON出力」でファイルを保存し、組み換えアプリで読み込んでください。");
+  }
+  _hubWin = window.open(HUB_URL, "wing_hub_tab");
+  if (!_hubWin) alert("ポップアップがブロックされました。ブラウザの設定で許可するか、「組み換え用JSON出力」をご利用ください。\n" + HUB_URL);
+}
+
+function exportHubJson() {
+  if (autoGeneratedCourses.length === 0) return alert("先にCSVで自動コース組みを実行してください。");
+  const blob = new Blob([JSON.stringify(buildHubPayload())], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `組み換え用データ_${getTodayString()}.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+// 組み換えアプリから戻ったデータを取り込み、各コースをデモ計算し直してコース一覧に反映する
+async function importHubResult(payload) {
+  if (!payload || !Array.isArray(payload.courses) || payload.courses.length === 0) {
+    return alert("取り込めるコースデータがありません。");
+  }
+  if (payload.createdAt && payload.createdAt === _lastImportedHubStamp) return;
+  _lastImportedHubStamp = payload.createdAt || 0;
+  showProgress("組み換え結果を取り込み中…");
+  try {
+    await uiTick(true);
+    const ctx = getCourseContext();
+    const addrs = payload.courses.flatMap(c => (c.trips || []).flat().map(d => d.address));
+    await prefetchRealGeocodes(addrs, null);
+    const records = [];
+    for (let i = 0; i < payload.courses.length; i++) {
+      setProgress(5 + 90 * (i / payload.courses.length), `コースを再計算中… ${i + 1}/${payload.courses.length}`);
+      await uiTick(true);
+      const rec = await computeCourseRecord({ ...payload.courses[i], fixStart: Boolean(payload.courses[i].startTime) }, ctx);
+      if (rec) { delete rec.timeline; records.push(rec); }
+    }
+    autoGeneratedCourses = records;
+    apiCalculatedCourseCache = {};
+    retitleGeneratedCourses();
+    renderGeneratedCoursesUI();
+    if (autoGeneratedCourses.length > 0) applyGeneratedCourse(0, true);
+    setProgress(100, "完了");
+    hideProgress();
+    const late = records.reduce((s, c) => s + (c.lateCount || 0), 0);
+    alert(`組み換え結果を取り込みました(${records.length}コース)。\nコース詳細の閲覧・API計算・PDF/印刷ができます。` + (late > 0 ? `\n\n⚠ 店着遅れが${late}件あります。` : ""));
+  } catch (err) {
+    hideProgress();
+    alert("組み換え結果の取り込みでエラー: " + err.message);
+  }
+}
+
+function importHubResultFromStorage() {
+  let raw = null;
+  try { raw = localStorage.getItem(HUB_RETURN_KEY); } catch (e) {}
+  if (!raw) return alert("組み換えアプリから戻されたデータが見つかりません。\n組み換えアプリで「元アプリへ戻す」を押すか、JSONファイルを読み込んでください。");
+  try { importHubResult(JSON.parse(raw)); } catch (e) { alert("データの形式が正しくありません: " + e.message); }
+}
+
+function importHubJsonFile(event) {
+  const f = event.target.files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const p = JSON.parse(reader.result);
+      _lastImportedHubStamp = 0;
+      importHubResult(p);
+    } catch (e) { alert("JSONを読み込めませんでした: " + e.message); }
+  };
+  reader.readAsText(f);
+  event.target.value = "";
+}
+
+window.addEventListener("message", ev => {
+  const d = ev.data;
+  if (!d || typeof d !== "object") return;
+  let hubOrigin = "";
+  try { hubOrigin = new URL(HUB_URL).origin; } catch (e) {}
+  if (ev.origin !== hubOrigin) return;
+  if (d.type === "wing-hub-ready" && ev.source && autoGeneratedCourses.length > 0) {
+    try { ev.source.postMessage({ type: "wing-hub-payload", payload: buildHubPayload() }, ev.origin); } catch (e) {}
+  } else if (d.type === "wing-hub-return" && d.payload) {
+    importHubResult(d.payload);
+  }
+});
+window.addEventListener("storage", ev => {
+  if (ev.key !== HUB_RETURN_KEY || !ev.newValue) return;
+  try {
+    const p = JSON.parse(ev.newValue);
+    if (p.createdAt && p.createdAt === _lastImportedHubStamp) return;
+    if (confirm("組み換えアプリから結果が戻されました。取り込みますか?")) importHubResult(p);
+  } catch (e) {}
+});
+
 function renderGeneratedCoursesUI() {
   const listEl = document.getElementById("generatedCoursesList");
   if (autoGeneratedCourses.length === 0) {
-    listEl.innerHTML = "";
+    listEl.innerHTML = `<div class="flex-row" style="margin-top:8px;">
+      <button class="btn btn-outline btn-sm" onclick="importHubResultFromStorage()">組み換え結果を取り込む</button>
+      <label class="btn btn-outline btn-sm" style="cursor:pointer;">組み換えJSONを読込<input type="file" accept=".json" style="display:none;" onchange="importHubJsonFile(event)" /></label>
+    </div>`;
     return;
   }
   const maxWorkMin = masterSettings.maxWorkHours * 60;
@@ -4757,6 +5017,10 @@ function renderGeneratedCoursesUI() {
         <button class="btn btn-accent btn-sm" id="batchPrintBtn" onclick="printAllGeneratedCourses()">
           一括印刷 / PDF 保存
         </button>
+        <button class="btn btn-primary btn-sm" onclick="openRegroupHub()">🔀 組み換えアプリで開く</button>
+        <button class="btn btn-outline btn-sm" onclick="importHubResultFromStorage()">組み換え結果を取り込む</button>
+        <button class="btn btn-outline btn-sm" onclick="exportHubJson()">組み換え用JSON出力</button>
+        <label class="btn btn-outline btn-sm" style="cursor:pointer;">組み換えJSONを読込<input type="file" accept=".json" style="display:none;" onchange="importHubJsonFile(event)" /></label>
       </div>
     </div>
   `;
@@ -4792,6 +5056,7 @@ function renderGeneratedCoursesUI() {
       c.mixedTripCount ? `<span class="tag-load">混載${c.mixedTripCount}便 / ${c.storeCount || ""}店舗を${c.tripCount}運行(上限${masterSettings.maxTrips})</span>` : "",
       c.fillRate !== undefined ? `<span class="tag-load">積載率${c.fillRate}%</span>` : "",
       c.endAtGarage ? `<span class="tag-local">車庫直帰</span>` : "",
+      c.tripCount < getMinTripsEff() ? `<span class="tag-late">最低運行数未満(${c.tripCount}/${getMinTripsEff()})</span>` : "",
       c.hwyDirty ? `<span class="tag-late">高速変更未反映</span>` : ""
     ].join(" ");
 
