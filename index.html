@@ -6,6 +6,8 @@
 <title>配送ルート・稼働時間シミュレーター Ver4.0</title>
 <!-- Excel / CSV 解析用ライブラリ (SheetJS) -->
 <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
+<!-- タリフ用Excel出力(罫線・印刷設定つき) 用ライブラリ (ExcelJS) -->
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
 <!-- 地図表示用ライブラリ (Leaflet) -->
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -1062,7 +1064,7 @@ body.preparing-batch-print #batchPrintContainer {
 
       <div class="flex-row" style="justify-content: space-between;">
         <span style="font-size:0.75rem; color:var(--muted);">
-          ※指定着時間があるコースは出発時刻を自動逆算します（時間指定がないコースは下の「基準出発時間」を使用）。
+          ※指定着時間があるコースは出発時刻を自動逆算します（時間指定がないコースは下の「基準出発時間」を使用）。<br>※新フォーマット（A列=コース／B列=便数／C列=運賃／D列=運送会社名）で読み込むと、自動編成せず「コース・便数」どおりにシミュレーションします（同じコース・同じ便数の店舗＝混載）。運賃が空欄の場合は0円です。
         </span>
         <label class="btn btn-purple btn-sm" style="margin:0; cursor:pointer;">
           納品先 CSV/Excel 読込 &amp; 自動コース作成
@@ -1655,6 +1657,15 @@ async function uiTick(force) {
 // ==========================================
 const TARGET_TIME_COLS = ["指定着時間", "到着指定時間", "店着予定時間", "店着時間", "店着指定時間", "店着予定時刻", "店着時刻", "店着予定", "着指定時間", "納品予定時間", "納品指定時間", "納品時間", "着時間", "到着時間", "到着予定時間"];
 const READY_TIME_COLS = ["荷物出来上がり時間", "出来上がり時間", "出来上がり", "荷物出来上がり", "出来上がり時刻"];
+const COURSE_COLS = ["コース", "コースNo", "コース№", "コース番号", "コース名"];
+const TRIP_COLS = ["便数", "便", "便No", "便№", "便NO", "便番号"];
+const FARE_COLS = ["運賃", "基本運賃"];
+const CARRIER_COLS = ["運送会社名", "運送会社", "運送業者名", "運送業者"];
+function parseFareCell(v) {
+  if (v === undefined || v === null || v === "") return 0;
+  const n = parseFloat(String(v).normalize("NFKC").replace(/[^\d.\-]/g, ""));
+  return isFinite(n) ? n : 0;
+}
 const _normKey = k => String(k).replace(/[\s\u3000]/g, "");
 const _isTargetKey = k => /店着|着予定|着指定|着時間|着時刻|納品時間|納品予定|納品時刻|到着/.test(k) && !/出来|積込|出発|滞在/.test(k);
 const _isReadyKey = k => /出来上|出来あが|積込可能|準備完了/.test(k);
@@ -3971,9 +3982,9 @@ function formatMinutesToTime(totalMin) {
 // 空フォーマット CSV・サンプル CSV・お任せ自動コース組み
 // ==========================================
 function downloadBlankFormatCSV() {
-  const csvContent = "\uFEFF納品先名称,住所,荷量,滞在時間_分,指定着時間,行き高速,帰り高速,コース,車格,マテハン種別,積載上限値,納品備考,荷物出来上がり時間\n" +
-    ",,,,,,,,,,,,\n" +
-    ",,,,,,,,,,,,\n";
+  const csvContent = "\uFEFFコース,便数,運賃,運送会社名,納品先名称,住所,荷量,滞在時間_分,指定着時間,行き高速,帰り高速,車格,マテハン種別,積載上限値,納品備考,荷物出来上がり時間\n" +
+    ",,,,,,,,,,,,,,,\n" +
+    ",,,,,,,,,,,,,,,\n";
   const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -3984,12 +3995,12 @@ function downloadBlankFormatCSV() {
 }
 
 function downloadSampleCSV() {
-  const csvContent = "\uFEFF納品先名称,住所,荷量,滞在時間_分,指定着時間,行き高速,帰り高速,コース,車格,マテハン種別,積載上限値,納品備考,荷物出来上がり時間\n" +
-    "草加八幡店,埼玉県草加市八幡町,10,20,08:30,,,1コース,4t,カート,22,高さ3.8m注意,\n" +
-    "赤羽台店,東京都北区赤羽台,11,25,10:00,,,1コース,4t,カート,22,4t車まで可,\n" +
-    "船橋物流拠点,千葉県船橋市浜町,8,25,13:00,,,2コース,4t,カゴ車,14,カゴ車納品・12:15出来上がり,12:15\n" +
-    "柏の葉ストア,千葉県柏市若柴,5,20,14:30,,,2コース,4t,カゴ車,14,,\n" +
-    "川崎臨海センター,神奈川県川崎市川崎区東扇島,7,30,17:00,,,3コース,3t,カゴ車,,3t車制限あり,\n";
+  const csvContent = "\uFEFFコース,便数,運賃,運送会社名,納品先名称,住所,荷量,滞在時間_分,指定着時間,行き高速,帰り高速,車格,マテハン種別,積載上限値,納品備考,荷物出来上がり時間\n" +
+    "1,1,30000,八潮運送,草加八幡店,埼玉県草加市八幡町,10,20,08:30,,,4t,カート,22,高さ3.8m注意,\n" +
+    "1,1,,八潮運送,赤羽台店,東京都北区赤羽台,11,25,10:00,,,4t,カート,22,4t車まで可,\n" +
+    "1,2,,八潮運送,船橋物流拠点,千葉県船橋市浜町,8,25,13:00,,,4t,カゴ車,14,カゴ車納品・12:15出来上がり,12:15\n" +
+    "2,1,32000,東京配送,柏の葉ストア,千葉県柏市若柴,5,20,14:30,,,4t,カゴ車,14,,\n" +
+    "2,2,,東京配送,川崎臨海センター,神奈川県川崎市川崎区東扇島,7,30,17:00,,,3t,カゴ車,,3t車制限あり,\n";
   const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -4288,6 +4299,9 @@ async function handleAutoCourseCSV(event) {
       const workbook = XLSX.read(data, { type: "array" });
       const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
       const rows = XLSX.utils.sheet_to_json(firstSheet);
+      // 新フォーマット判定: 見出しに「便数」列があれば、コース・便数の指定どおりにシミュレーションする
+      const headerRow = (XLSX.utils.sheet_to_json(firstSheet, { header: 1 })[0] || []).map(h => _normKey(h === undefined || h === null ? "" : h));
+      const isFixedFormat = headerRow.some(h => TRIP_COLS.includes(h));
       const rowName = r => String(r["納品先名称"] || r["名称"] || r["地点名"] || "").trim();
       const kindOf = r => {
         const k = String(r["区分"] || "").trim();
@@ -4301,6 +4315,21 @@ async function handleAutoCourseCSV(event) {
           .map(r => ({ kind: kindOf(r), name: rowName(r), address: String(r["住所"]).trim() })),
         hubAddress
       );
+
+      if (isFixedFormat) {
+        // コース・便数の空欄は上の行を引き継ぐ(セル結合・省略入力に対応)
+        let lastCourse = "", lastTrip = 1;
+        rows.forEach(r => {
+          if (!rowName(r) || kindOf(r) !== "delivery") return;
+          const c = String(pickCell(r, COURSE_COLS)).normalize("NFKC").trim();
+          if (c) { if (c !== lastCourse) { lastCourse = c; lastTrip = 1; } }
+          else if (!lastCourse) { lastCourse = "1"; }
+          const tv = String(pickCell(r, TRIP_COLS)).normalize("NFKC").replace(/[^\d]/g, "");
+          if (tv && parseInt(tv, 10) > 0) lastTrip = parseInt(tv, 10);
+          r.__course = lastCourse;
+          r.__trip = lastTrip;
+        });
+      }
 
       const deliveries = rows
         .filter(r => (r["納品先名称"] || r["名称"] || r["地点名"]) && r["住所"] && kindOf(r) === "delivery")
@@ -4325,7 +4354,10 @@ async function handleAutoCourseCSV(event) {
             stayMin: parseInt(row["滞在時間_分"] || row["滞在時間"] || row["滞在時間(分)"] || "25", 10) || 25,
             targetTime: normalizeTimeCell(pickCell(row, TARGET_TIME_COLS, _isTargetKey)),
             readyTime: normalizeTimeCell(pickCell(row, READY_TIME_COLS, _isReadyKey)),
-            courseCode: String(row["コース"] || "").trim(),
+            courseCode: isFixedFormat ? row.__course : String(row["コース"] || "").trim(),
+            tripNo: isFixedFormat ? (row.__trip || 1) : 0,
+            fare: parseFareCell(pickCell(row, FARE_COLS)),
+            carrier: String(pickCell(row, CARRIER_COLS) || "").trim(),
             vehicleClass: resolvedVeh.id,
             vehicleLabel: resolvedVeh.label,
             tollMult: resolvedVeh.tollMult || 1.2,
@@ -4350,6 +4382,54 @@ async function handleAutoCourseCSV(event) {
         (withTargetCount === 0 ? "\n※店着予定時間が1件も読み取れませんでした。列名を「指定着時間」または「店着予定時間」にし、時刻を 8:30 の形式で入力してください。" : "");
       if (deliveries.length === 0) {
         throw new Error("有効な納品先データが見つかりませんでした。空フォーマット CSVの列名をご確認ください。");
+      }
+
+      // ===== 新フォーマット: コース・便数の指定どおりにシミュレーション(自動編成はしない) =====
+      if (isFixedFormat) {
+        setProgress(8, "コース・便数の情報からシミュレーション中…");
+        await uiTick(true);
+        const ctxFixed = getCourseContext();
+        const groups = new Map();
+        deliveries.forEach(d => {
+          if (!groups.has(d.courseCode)) groups.set(d.courseCode, { fare: 0, carrier: "", tripMap: new Map() });
+          const g = groups.get(d.courseCode);
+          if (!g.tripMap.has(d.tripNo)) g.tripMap.set(d.tripNo, []);
+          g.tripMap.get(d.tripNo).push(d);
+          if (!g.fare && d.fare) g.fare = d.fare;
+          if (!g.carrier && d.carrier) g.carrier = d.carrier;
+        });
+        const codes = [...groups.keys()].sort((a, b) => a.localeCompare(b, "ja", { numeric: true }));
+        autoGeneratedCourses = [];
+        apiCalculatedCourseCache = {};
+        for (let k = 0; k < codes.length; k++) {
+          setProgress(8 + 88 * (k / codes.length), `コース「${codes[k]}」をシミュレーション中… ${k + 1}/${codes.length}`);
+          await uiTick(true);
+          const g = groups.get(codes[k]);
+          const trips = [...g.tripMap.entries()].sort((a, b) => a[0] - b[0]).map(e => e[1]);
+          const rec = await computeCourseRecord({ courseCode: codes[k], trips, fare: g.fare, carrier: g.carrier, fixedFormat: true }, ctxFixed);
+          if (rec) { delete rec.timeline; autoGeneratedCourses.push(rec); }
+        }
+        setProgress(97, "結果を画面に反映中…");
+        await uiTick(true);
+        retitleGeneratedCourses();
+        renderGeneratedCoursesUI();
+        if (autoGeneratedCourses.length > 0) applyGeneratedCourse(0, true);
+        const lateFx = autoGeneratedCourses.flatMap(c => (c.lateNames || []).map(n => `${c.courseTitle.split(" (")[0]}: ${n}`));
+        const overFx = autoGeneratedCourses.filter(c => c.isOverload).map(c => c.courseTitle.split(" (")[0]);
+        const mixFx = autoGeneratedCourses.reduce((s, c) => s + (c.mixedTripCount || 0), 0);
+        const noFare = autoGeneratedCourses.filter(c => !c.fare).length;
+        setProgress(100, "完了");
+        hideProgress();
+        alert(`コース・便数の指定どおりに【${autoGeneratedCourses.length}コース】(全${deliveries.length}店舗)をシミュレーションしました。` +
+          (mixFx > 0 ? `\n混載便: ${mixFx}便(同じコース・同じ便数の店舗)` : "") +
+          (noFare > 0 ? `\n運賃が空欄(0円)のコース: ${noFare}件` : "") +
+          timeMsg + geoMsg +
+          (overFx.length ? `\n\n⚠ 積載上限を超える便があるコース: ${overFx.join("、")}` : "") +
+          (lateFx.length ? `\n\n⚠ 店着予定時間に間に合わない店舗が${lateFx.length}件あります:\n` + lateFx.slice(0, 15).join("\n") + (lateFx.length > 15 ? `\n…他${lateFx.length - 15}件` : "") : "\n\n店着予定時間はすべて間に合っています。") +
+          regMsg +
+          "\n\n「タリフ用出力(Excel)」でタリフを出力できます。");
+        event.target.value = "";
+        return;
       }
 
       const oversizedItems = deliveries.filter(d => d.loadQty > d.resolvedCap);
@@ -4798,6 +4878,9 @@ async function computeCourseRecord(def, ctx) {
   const first = flat[0];
   return {
     courseTitle: def.courseTitle || "",
+    fare: Number(def.fare) || 0,
+    carrier: def.carrier || "",
+    fixedFormat: !!def.fixedFormat,
     startTime: start,
     courseCode: def.courseCode || first.courseCode || "",
     vehicleClass: def.vehicleClass || first.vehicleClass,
@@ -4855,6 +4938,12 @@ function retitleGeneratedCourses() {
     const codePrefix = c.courseCode ? `[${c.courseCode}] ` : "";
     const mixLabel = c.mixedTripCount > 0 ? `・混載${c.mixedTripCount}便` : "";
     const lateLabel = c.lateCount > 0 ? ` ⚠店着遅れ${c.lateCount}件` : "";
+    if (c.fixedFormat) {
+      const code = c.courseCode || String(i + 1);
+      const label = /コース/.test(code) ? code : `${code}コース`;
+      c.courseTitle = `${label}${c.carrier ? "・" + c.carrier : ""} (${c.startTime}発/${c.vehicleLabel}/${c.tripCount}運行${mixLabel})${lateLabel}`;
+      return;
+    }
     const minLabel = c.tripCount < minEff ? ` ⚠最低運行数未満` : "";
     c.courseTitle = `${codePrefix}自動編成_コース${i + 1} (${c.startTime}発/${c.vehicleLabel}/${c.tripCount}運行${mixLabel})${lateLabel}${minLabel}`;
   });
@@ -4872,6 +4961,9 @@ function buildHubPayload() {
     maxCap: c.maxCap,
     tollMult: c._meta ? c._meta.tollMult : undefined,
     startTime: c.startTime,
+    fare: c.fare || 0,
+    carrier: c.carrier || "",
+    fixedFormat: !!c.fixedFormat,
     isApiCalculated: !!c.isApiCalculated,
     trips: c.trips.map(t => t.map(d => ({ ...d })))
   }));
@@ -4926,10 +5018,19 @@ async function importHubResult(payload) {
     const addrs = payload.courses.flatMap(c => (c.trips || []).flat().map(d => d.address));
     await prefetchRealGeocodes(addrs, null);
     const records = [];
+    const oldMeta = new Map();
+    autoGeneratedCourses.forEach(c => { if (c.courseCode) oldMeta.set(c.courseCode, c); });
     for (let i = 0; i < payload.courses.length; i++) {
       setProgress(5 + 90 * (i / payload.courses.length), `コースを再計算中… ${i + 1}/${payload.courses.length}`);
       await uiTick(true);
-      const rec = await computeCourseRecord({ ...payload.courses[i], fixStart: Boolean(payload.courses[i].startTime) }, ctx);
+      const defIn = { ...payload.courses[i], fixStart: Boolean(payload.courses[i].startTime) };
+      const oldC = oldMeta.get(defIn.courseCode);
+      if (oldC) {
+        if (defIn.fare === undefined) defIn.fare = oldC.fare;
+        if (!defIn.carrier) defIn.carrier = oldC.carrier;
+        if (defIn.fixedFormat === undefined) defIn.fixedFormat = oldC.fixedFormat;
+      }
+      const rec = await computeCourseRecord(defIn, ctx);
       if (rec) { delete rec.timeline; records.push(rec); }
     }
     autoGeneratedCourses = records;
@@ -4990,6 +5091,298 @@ window.addEventListener("storage", ev => {
   } catch (e) {}
 });
 
+// ==========================================
+// タリフ用 Excel 出力 (ExcelJS)
+//  ・タブは1つ(「タリフ」)に集約し、上から1コース・2コース…の順に配置
+//  ・1コース=A4横1ページ(コースごとに改ページ・印刷範囲を自動設定)
+//  ・用紙に対して表が最大になるよう、倍率と行の高さを自動調整
+// ==========================================
+function _tfFull(s) { return String(s || "").replace(/[0-9a-zA-Z]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 0xFEE0)); }
+function _tfTimeLabel(t) { const m = String(t || "").match(/^(\d{1,2}):(\d{2})/); return m ? `${parseInt(m[1], 10)}：${m[2]}` : ""; }
+function _tfFrac(min) { return (min === null || min === undefined || isNaN(min)) ? null : min / 1440; }
+
+// シミュレーション結果 → タリフ1コース分の行データ
+function tariffBlockData(course, idx, sim, hubName) {
+  const ev = sim.timelineEvents || [];
+  const pts = sim.resolvedPoints || [];
+  const segs = sim.segments || [];
+  const gar = sim.garageUsed || course.garage || {};
+  const lastStopIdx = pts.length - 1;
+  const rows = [];
+  const shops = [];
+  const routeText = seg => (seg && seg.useHwy)
+    ? String(seg.routeDesc || "").replace(/^経由:\s*/, "").replace(/\s*→\s*/g, "～").replace(/IC/g, "").trim()
+    : "";
+  ev.forEach(e => {
+    if (e.type === "garage_dep") {
+      rows.push({ lbl: "車庫", arr: null, dep: e.depMin, name: "", cat: "", km: null, toll: null, work: null, route: "" });
+      return;
+    }
+    if (e.type === "garage_ret") {
+      rows.push({ lbl: "車庫", arr: e.arrMin, dep: null, name: "", cat: "", km: Number.isFinite(gar.retKm) ? gar.retKm : null, toll: 0, work: null, route: "" });
+      return;
+    }
+    const i = e.index;
+    const seg = i > 0 ? segs[i - 1] : null;
+    const km = seg ? seg.roadKm : ((gar.useDep && Number.isFinite(gar.depKm)) ? gar.depKm : null);
+    const toll = (seg && seg.useHwy) ? (seg.tollYen || 0) : 0;
+    const isHub = e.roleType === "hub";
+    let lbl = "納品";
+    if (isHub) lbl = i === 0 ? "起点" : (i === lastStopIdx ? "積降" : "積込");
+    const pt = pts[i] || {};
+    const tl = isHub ? "" : _tfTimeLabel(pt.targetTime);
+    const name = isHub ? hubName : `${e.name}${tl ? `(${tl})` : ""}`;
+    if (!isHub) shops.push(`${toCircledNumber(e.deliverySeq)}${e.name}`);
+    const pre = e.preBreakMin || 0, post = e.postBreakMin || 0;
+    const depShown = e.depMin - post;
+    const cat = (String(pt.note || "").match(/特売|定番/) || [""])[0];
+    rows.push({ lbl, arr: e.rawArrMin, dep: depShown, name, cat, km, toll, work: Math.max(0, e.depMin - e.rawArrMin - pre - post), route: routeText(seg) });
+    if (pre > 0) rows.push({ lbl: "休憩", arr: e.rawArrMin, dep: e.rawArrMin + pre, name: "", cat: "", km: null, toll: null, work: pre, route: "" });
+    if (post > 0) rows.push({ lbl: "休憩", arr: depShown, dep: e.depMin, name: "", cat: "", km: null, toll: null, work: post, route: "" });
+  });
+  const m = String(course.courseCode || "").normalize("NFKC").match(/\d+/);
+  const courseNo = m ? parseInt(m[0], 10) : (course.courseCode ? String(course.courseCode) : idx + 1);
+  return {
+    courseNo,
+    carrier: course.carrier || "",
+    vehicle: _tfFull(course.vehicleLabel || course.vehicleClass || ""),
+    shops: shops.join("　"),
+    restraintMin: sim.totalRestraintMin || 0,
+    distKm: sim.totalDistKm || 0,
+    tollYen: sim.totalTollYen || 0,
+    fare: Number(course.fare) || 0,
+    hasGarage: Boolean(gar.useDep || gar.useRet),
+    rows
+  };
+}
+
+// 行データ → Excelブック(1シート・コースごとに改ページ)
+function buildTariffWorkbook(ExcelJSLib, blocks) {
+  const wb = new ExcelJSLib.Workbook();
+  wb.creator = "WING";
+  const ws = wb.addWorksheet("タリフ", { views: [{ showGridLines: false }] });
+  const baseW = [8.5, 8.5, 8.5, 36, 8.5, 10, 10, 11, 17, 12, 14]; // A〜K
+  const NCOL = baseW.length;
+
+  // ---- 倍率・列幅・行の高さの決定(用紙A4横いっぱいに最大化) ----
+  const PAGE_W = 841.9 - 2 * 0.25 * 72;     // 左右余白0.25inch
+  const PAGE_H = 595.3 - 2 * 0.30 * 72;     // 上下余白0.30inch
+  const contentPt = k => baseW.reduce((s, w) => s + Math.trunc(w * k * 7 + 5), 0) * 0.75;
+  const FIX = { head1: 26, spacer: 8, courseNo: 24, colHead: 28, fare: 26, total: 26, gap: 6 };
+  const shopLines = (b, k) => Math.max(1, Math.ceil(String(b.shops || "").length / Math.floor(18 * k)));
+  const fixedH = (b, k) => FIX.head1 + (24 * shopLines(b, k) + 4) + FIX.spacer + FIX.courseNo + FIX.colHead + FIX.fare + FIX.total + FIX.gap;
+  const MIN_ROW = 17, MAX_ROW = 36;
+  const sW1 = (PAGE_W / contentPt(1)) * 0.97;
+  let sH = Infinity;
+  blocks.forEach(b => { sH = Math.min(sH, (PAGE_H / (fixedH(b, 1) + b.rows.length * MIN_ROW)) * 0.97); });
+  let scale = Math.min(sW1, sH);
+  let k = 1;
+  if (scale < sW1) {                       // 高さで倍率が決まる場合は、余った横幅を列幅の拡大に使う
+    k = ((PAGE_W / scale / 0.75) - 5 * NCOL) / (baseW.reduce((s, w) => s + w, 0) * 7);
+    k = Math.max(1, Math.min(1.8, k));
+    scale = Math.min(scale, (PAGE_W / contentPt(k)) * 0.97);
+  }
+  scale = Math.max(0.3, Math.min(4, scale));
+  const pct = Math.max(10, Math.floor(scale * 100));
+  const usableH = PAGE_H / (pct / 100) * 0.985;
+  const widths = baseW.map(w => Math.round(w * k * 100) / 100);
+  ws.columns = widths.map(w => ({ width: w }));
+
+  // ---- スタイル部品 ----
+  const FONT = { name: "メイリオ", size: 12 };
+  let bodySize = 12, inBody = false;
+  const thin = { style: "thin" }, med = { style: "medium" }, hair = { style: "hair" };
+  const GREY = { type: "pattern", pattern: "solid", fgColor: { argb: "FFC0C0C0" } };
+  const LYEL = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFFFCC" } };
+  const YEL = { type: "pattern", pattern: "solid", fgColor: { argb: "FFEFEF00" } };
+  const put = (r, c, v, o = {}) => {
+    const cell = ws.getCell(r, c);
+    if (v !== undefined && v !== null) cell.value = v;
+    cell.font = { ...FONT, bold: !!o.bold, size: o.size || (inBody ? bodySize : FONT.size) };
+    cell.alignment = { vertical: "middle", horizontal: o.h || "center", wrapText: !!o.wrap, shrinkToFit: !!o.shrink };
+    if (o.fmt) cell.numFmt = o.fmt;
+    if (o.fill) cell.fill = o.fill;
+    return cell;
+  };
+  const edge = (r1, c1, r2, c2, side) => { // 範囲の外周に罫線
+    for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) {
+      const cell = ws.getCell(r, c);
+      const b = { ...(cell.border || {}) };
+      if (r === r1) b.top = side;
+      if (r === r2) b.bottom = side;
+      if (c === c1) b.left = side;
+      if (c === c2) b.right = side;
+      cell.border = b;
+    }
+  };
+  const grid = (r1, c1, r2, c2, side) => {
+    for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) {
+      ws.getCell(r, c).border = { top: side, bottom: side, left: side, right: side };
+    }
+  };
+
+  let row = 1;
+  const pageEnds = [];
+  blocks.forEach((b, bi) => {
+    const startRow = row;
+    const nRows = b.rows.length;
+    const rowH = Math.max(MIN_ROW, Math.min(MAX_ROW, Math.floor((usableH - fixedH(b, k)) / nRows * 4) / 4));
+
+    // --- ヘッダー(1〜2行目) ---
+    ws.getRow(row).height = FIX.head1;
+    ws.mergeCells(row, 1, row, 2); put(row, 1, "対象コース№：", { h: "center" });
+    put(row, 3, b.courseNo, { fill: LYEL, bold: true, size: 14 });
+    put(row, 4, b.carrier || "(運送業者名）", { h: "left", shrink: true });
+    ws.mergeCells(row, 5, row, 7); put(row, 5, "基本拘束時間：", { h: "right" });
+    put(row, 8, _tfFrac(b.restraintMin), { fill: LYEL, fmt: "[h]:mm", bold: true });
+    put(row, 9, b.hasGarage ? "※車庫～車庫" : "※起点～起点", { h: "left" });
+    grid(row, 1, row, 2, thin); grid(row, 3, row, 3, thin); grid(row, 4, row, 4, thin);
+    grid(row, 5, row, 7, thin); grid(row, 8, row, 8, thin);
+
+    row++;
+    ws.getRow(row).height = 24 * shopLines(b, k) + 4;
+    ws.mergeCells(row, 1, row, 2); put(row, 1, "対象配送店舗：", { h: "center" });
+    ws.mergeCells(row, 3, row, 4); put(row, 3, b.shops, { h: "left", wrap: true, fill: LYEL });
+    ws.mergeCells(row, 5, row, 7); put(row, 5, "基本走行距離：", { h: "right" });
+    put(row, 8, b.distKm, { fill: LYEL, fmt: '#,##0.0"km"', bold: true, shrink: true });
+    put(row, 9, b.hasGarage ? "※車庫～車庫" : "※起点～起点", { h: "left" });
+    grid(row, 1, row, 2, thin); grid(row, 3, row, 4, thin); grid(row, 5, row, 7, thin); grid(row, 8, row, 8, thin);
+
+    row++;
+    ws.getRow(row).height = FIX.spacer;
+
+    // --- コース№・列見出し ---
+    row++;
+    ws.getRow(row).height = FIX.courseNo;
+    put(row, 1, "コース№", { bold: true });
+    put(row, 2, b.courseNo, { bold: true, size: 14 });
+    row++;
+    ws.getRow(row).height = FIX.colHead;
+    const heads = [b.vehicle, "着時間", "発時間", "行先（店着時間）", "区分", "距離", "高速", "稼働", "高速区間"];
+    heads.forEach((t, k) => put(row, k + 1, t, { bold: true, fill: GREY, shrink: true }));
+    grid(row, 1, row, 9, thin);
+    const tblTop = row;
+
+    // --- 明細 ---
+    bodySize = Math.max(11, Math.min(16, Math.floor(rowH * 0.5)));
+    inBody = true;
+    b.rows.forEach(r => {
+      row++;
+      ws.getRow(row).height = rowH;
+      const isBrk = r.lbl === "休憩";
+      put(row, 1, r.lbl, { bold: r.lbl === "車庫" || r.lbl === "起点" });
+      put(row, 2, _tfFrac(r.arr), { fmt: "h:mm" });
+      put(row, 3, _tfFrac(r.dep), { fmt: "h:mm" });
+      put(row, 4, r.name || null, { h: "left", shrink: true });
+      put(row, 5, r.cat || null, { shrink: true });
+      put(row, 6, r.km, { h: "right", fmt: '#,##0.0"km"', shrink: true });
+      put(row, 7, r.toll, { h: "right", fmt: '"¥"#,##0', shrink: true });
+      put(row, 8, _tfFrac(r.work), { fmt: "h:mm" });
+      put(row, 9, r.route || null, { h: "left", shrink: true });
+      for (let c = 1; c <= 9; c++) {
+        const cell = ws.getCell(row, c);
+        cell.border = { top: hair, bottom: hair, left: thin, right: thin };
+        if (isBrk) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF2F2F2" } };
+      }
+    });
+    inBody = false;
+    edge(tblTop, 1, row, 9, med);
+
+    // --- 運賃・合計 ---
+    row++;
+    ws.getRow(row).height = FIX.fare;
+    put(row, 10, "基本運賃", { bold: true });
+    put(row, 11, b.fare, { fill: YEL, fmt: '"¥"#,##0', h: "right", bold: true });
+    grid(row, 10, row, 11, thin);
+    row++;
+    ws.getRow(row).height = FIX.total;
+    put(row, 5, "合計", { bold: true });
+    put(row, 6, b.distKm, { h: "right", fmt: '#,##0.0"km"', bold: true, shrink: true });
+    put(row, 7, b.tollYen, { h: "right", fmt: '"¥"#,##0', bold: true, shrink: true });
+    put(row, 8, _tfFrac(b.restraintMin), { fmt: "[h]:mm", bold: true });
+    grid(row, 5, row, 8, thin);
+    put(row, 10, "高速代", { bold: true });
+    put(row, 11, b.tollYen, { h: "right", fmt: '"¥"#,##0', bold: true });
+    grid(row, 10, row, 11, thin);
+
+    // --- コース間の余白行(この行の後ろで改ページ) ---
+    row++;
+    ws.getRow(row).height = FIX.gap;
+    pageEnds.push(row);
+    row++;
+  });
+
+  const lastRow = Math.max(1, row - 1);
+  pageEnds.slice(0, -1).forEach(r => ws.getRow(r).addPageBreak());
+  ws.pageSetup = {
+    paperSize: 9,                 // A4
+    orientation: "landscape",
+    scale: pct,                   // 倍率指定(改ページを有効にするため「1ページに収める」は使わない)
+    horizontalCentered: true,
+    margins: { left: 0.25, right: 0.25, top: 0.3, bottom: 0.3, header: 0.1, footer: 0.1 },
+    printArea: `A1:${String.fromCharCode(64 + NCOL)}${lastRow}`
+  };
+  return wb;
+}
+
+// 1コース分のシミュレーション結果を取得(API計算済みならそれを優先、未計算ならデモ計算)
+async function getTariffSim(c, idx, ctx) {
+  const cached = apiCalculatedCourseCache[idx];
+  if (cached && cached.simResult && !c.hwyDirty) return cached.simResult;
+  const vS = getVehicleSettings(c.vehicleClass, c.materialId, c.maxCap);
+  return await calculateCourseSchedule(c.stops, {
+    startTimeStr: c.startTime || ctx.fallbackStart,
+    highwayMode: c.hwyDirty ? "manual" : ctx.highwayMode,
+    stayMode: ctx.stayMode,
+    uniformStay: ctx.uniformStay,
+    vehicleMult: vS.tollMult,
+    maxCap: vS.maxCap,
+    breakRuleMode: ctx.breakRuleMode,
+    garage: c.garage || ctx.garage,
+    useGoogleApi: false,
+    apiKey: ""
+  });
+}
+
+async function exportTariffExcel() {
+  if (!autoGeneratedCourses || autoGeneratedCourses.length === 0) {
+    return alert("先にCSV/Excelを読み込んでコースを作成してください。");
+  }
+  if (typeof ExcelJS === "undefined") {
+    return alert("Excel出力ライブラリ(ExcelJS)を読み込めませんでした。インターネット接続を確認してページを再読込してください。");
+  }
+  showProgress("タリフ用Excelを作成中…");
+  try {
+    const ctx = getCourseContext();
+    const blocks = [];
+    for (let i = 0; i < autoGeneratedCourses.length; i++) {
+      setProgress(5 + 85 * (i / autoGeneratedCourses.length), `タリフ作成中… ${i + 1}/${autoGeneratedCourses.length}コース`);
+      await uiTick(true);
+      const c = autoGeneratedCourses[i];
+      const sim = await getTariffSim(c, i, ctx);
+      blocks.push(tariffBlockData(c, i, sim, ctx.hubName));
+    }
+    setProgress(92, "Excelファイルを生成中…");
+    await uiTick(true);
+    const wb = buildTariffWorkbook(ExcelJS, blocks);
+    const buf = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `タリフ用_${document.getElementById("runDate").value || getTodayString()}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    setProgress(100, "完了");
+    hideProgress();
+    alert(`タリフ用Excelを出力しました(${blocks.length}コース / 1シート)。\n印刷は「コースごとにA4横1ページ」で自動設定済みです。`);
+  } catch (err) {
+    hideProgress();
+    alert("タリフ用Excelの出力でエラー: " + err.message);
+  }
+}
+
 function renderGeneratedCoursesUI() {
   const listEl = document.getElementById("generatedCoursesList");
   if (autoGeneratedCourses.length === 0) {
@@ -5016,6 +5409,9 @@ function renderGeneratedCoursesUI() {
         </button>
         <button class="btn btn-accent btn-sm" id="batchPrintBtn" onclick="printAllGeneratedCourses()">
           一括印刷 / PDF 保存
+        </button>
+        <button class="btn btn-warn btn-sm" id="tariffExportBtn" onclick="exportTariffExcel()">
+          タリフ用出力(Excel)
         </button>
         <button class="btn btn-primary btn-sm" onclick="openRegroupHub()">🔀 組み換えアプリで開く</button>
         <button class="btn btn-outline btn-sm" onclick="importHubResultFromStorage()">組み換え結果を取り込む</button>
@@ -5056,7 +5452,9 @@ function renderGeneratedCoursesUI() {
       c.mixedTripCount ? `<span class="tag-load">混載${c.mixedTripCount}便 / ${c.storeCount || ""}店舗を${c.tripCount}運行(上限${masterSettings.maxTrips})</span>` : "",
       c.fillRate !== undefined ? `<span class="tag-load">積載率${c.fillRate}%</span>` : "",
       c.endAtGarage ? `<span class="tag-local">車庫直帰</span>` : "",
-      c.tripCount < getMinTripsEff() ? `<span class="tag-late">最低運行数未満(${c.tripCount}/${getMinTripsEff()})</span>` : "",
+      (!c.fixedFormat && c.tripCount < getMinTripsEff()) ? `<span class="tag-late">最低運行数未満(${c.tripCount}/${getMinTripsEff()})</span>` : "",
+      c.carrier ? `<span class="tag-local">${escapeHtml(c.carrier)}</span>` : "",
+      c.fixedFormat ? `<span class="tag-load">運賃 ¥${Number(c.fare || 0).toLocaleString()}</span>` : "",
       c.hwyDirty ? `<span class="tag-late">高速変更未反映</span>` : ""
     ].join(" ");
 
