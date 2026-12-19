@@ -1070,7 +1070,7 @@ body.preparing-batch-print #batchPrintContainer {
 
       <div class="flex-row" style="justify-content: space-between;">
         <span style="font-size:0.75rem; color:var(--muted);">
-          ※指定着時間があるコースは出発時刻を自動逆算します（時間指定がないコースは下の「基準出発時間」を使用）。<br>※新フォーマット（A列=コース／B列=便数／C列=運賃／D列=運送会社名）で読み込むと、自動編成せず「コース・便数」どおりにシミュレーションします（同じコース・同じ便数の店舗＝混載。混載の訪問順は便数を「1.1」「1.2」のように小数で指定。小数点以下が小さい店舗から先に回ります）。運賃が空欄の場合は0円です。
+          ※指定着時間があるコースは出発時刻を自動逆算します（時間指定がないコースは下の「基準出発時間」を使用）。<br>※新フォーマット（A列=コース／B列=便数／C列=運賃／D列=運送会社名）で読み込むと、自動編成せず「コース・便数」どおりにシミュレーションします（同じコース・同じ便数の店舗＝混載。混載の訪問順は便数を「1.1」「1.2」のように小数で指定。小数点以下が小さい店舗から先に回ります）。運賃が空欄の場合は0円です。<br>※コース・便数がすべて空欄のCSVは、店着時間・積載上限・稼働/距離上限などの条件から自動でコース編成します。
         </span>
         <label class="btn btn-purple btn-sm" style="margin:0; cursor:pointer;">
           納品先 CSV/Excel 読込 &amp; 自動コース作成
@@ -4329,9 +4329,9 @@ async function handleAutoCourseCSV(event) {
       const workbook = XLSX.read(data, { type: "array" });
       const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
       const rows = XLSX.utils.sheet_to_json(firstSheet);
-      // 新フォーマット判定: 見出しに「便数」列があれば、コース・便数の指定どおりにシミュレーションする
+      // 新フォーマット判定: 見出しに「便数」列があり、かつコース/便数に1件でも値が入っていれば、指定どおりにシミュレーションする
+      // (コース・便数がすべて空欄の場合は、従来どおり条件(店着時間・積載・上限時間など)から自動編成する)
       const headerRow = (XLSX.utils.sheet_to_json(firstSheet, { header: 1 })[0] || []).map(h => _normKey(h === undefined || h === null ? "" : h));
-      const isFixedFormat = headerRow.some(h => TRIP_COLS.includes(h));
       const rowName = r => String(r["納品先名称"] || r["名称"] || r["地点名"] || "").trim();
       const kindOf = r => {
         const k = String(r["区分"] || "").trim();
@@ -4340,6 +4340,10 @@ async function handleAutoCourseCSV(event) {
         if (k.includes("出発") || /^出発/.test(n)) return "depart";
         return "delivery";
       };
+      const hasTripHeader = headerRow.some(h => TRIP_COLS.includes(h));
+      const hasFixedValues = rows.some(r => rowName(r) && kindOf(r) === "delivery" &&
+        (String(pickCell(r, COURSE_COLS)).normalize("NFKC").trim() !== "" || parseTripCell(pickCell(r, TRIP_COLS)) !== null));
+      const isFixedFormat = hasTripHeader && hasFixedValues;
       const regMsg = registerMasterPointsFromRows(
         rows.filter(r => rowName(r) && r["住所"] && kindOf(r) !== "delivery")
           .map(r => ({ kind: kindOf(r), name: rowName(r), address: String(r["住所"]).trim() })),
