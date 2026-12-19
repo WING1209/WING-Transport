@@ -280,6 +280,7 @@ input:focus, select:focus {
   border-radius: 8px;
   padding: 10px 12px;
 }
+.print-left-details table { min-width: 640px; }
 .kpi-label { font-size: 0.74rem; color: var(--muted); }
 .kpi-val { font-size: 1.05rem; font-weight: bold; margin-top: 2px; color: #fff; }
 .kpi-val.accent { color: var(--accent); }
@@ -582,13 +583,16 @@ body.preparing-print .print-meta {
 }
 body.preparing-print .print-layout-wrapper {
   display: grid !important;
-  grid-template-columns: 55% 43%;
+  grid-template-columns: 176mm 98mm;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6mm;
   align-items: stretch;
+  width: 280mm;
 }
-body.preparing-print .print-left-details { order: 1; overflow: hidden; }
-body.preparing-print .print-right-map { order: 2; display: flex; flex-direction: column; }
+body.preparing-print .print-left-details { order: 1; overflow: hidden; min-width: 0; }
+body.preparing-print .print-left-details > div[style*="overflow-x"] { overflow: visible !important; }
+body.preparing-print .print-left-details table { min-width: 0 !important; }
+body.preparing-print .print-right-map { order: 2; display: flex; flex-direction: column; min-width: 0; }
 body.preparing-print .map-legend-bar,
 body.preparing-print .map-legend-bar span,
 body.preparing-print .map-legend-title,
@@ -605,7 +609,7 @@ body.preparing-print .map-legend-bar {
   font-size: 6.8pt !important;
 }
 body.preparing-print #map {
-  height: 164mm !important;
+  height: 160mm !important;
   width: 100% !important;
   border: 1px solid #475569 !important;
   border-radius: 4px !important;
@@ -734,13 +738,15 @@ body.preparing-batch-print #batchPrintContainer {
 }
 .batch-grid {
   display: grid;
-  grid-template-columns: 55% 43%;
+  grid-template-columns: 176mm 98mm;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6mm;
   align-items: stretch;
+  width: 280mm;
 }
+.batch-grid > div { min-width: 0; }
 .batch-map {
-  height: 164mm !important;
+  height: 160mm !important;
   width: 100% !important;
   border: 1px solid #475569 !important;
   border-radius: 4px !important;
@@ -1064,7 +1070,7 @@ body.preparing-batch-print #batchPrintContainer {
 
       <div class="flex-row" style="justify-content: space-between;">
         <span style="font-size:0.75rem; color:var(--muted);">
-          ※指定着時間があるコースは出発時刻を自動逆算します（時間指定がないコースは下の「基準出発時間」を使用）。<br>※新フォーマット（A列=コース／B列=便数／C列=運賃／D列=運送会社名）で読み込むと、自動編成せず「コース・便数」どおりにシミュレーションします（同じコース・同じ便数の店舗＝混載）。運賃が空欄の場合は0円です。
+          ※指定着時間があるコースは出発時刻を自動逆算します（時間指定がないコースは下の「基準出発時間」を使用）。<br>※新フォーマット（A列=コース／B列=便数／C列=運賃／D列=運送会社名）で読み込むと、自動編成せず「コース・便数」どおりにシミュレーションします（同じコース・同じ便数の店舗＝混載。混載の訪問順は便数を「1.1」「1.2」のように小数で指定。小数点以下が小さい店舗から先に回ります）。運賃が空欄の場合は0円です。
         </span>
         <label class="btn btn-purple btn-sm" style="margin:0; cursor:pointer;">
           納品先 CSV/Excel 読込 &amp; 自動コース作成
@@ -1586,17 +1592,31 @@ async function runApiForCourse(course, baseOpts) {
 
 // A4 1ページ収め(右側の地図は固定、左側の表だけを必要な分だけ縮小)
 function mmToPx(mm) { return mm * 96 / 25.4; }
-function fitColumnToA4(col, availPx) {
+function resetColumnFit(col) {
+  if (!col) return;
   col.style.zoom = "";
   col.style.width = "";
-  if (col.getBoundingClientRect().height <= availPx) return 1;
-  let s = 1;
+  col.style.transform = "";
+  col.style.transformOrigin = "";
+  col.style.marginBottom = "";
+}
+function fitColumnToA4(col, availPx) {
+  // CSS zoom はブラウザ(Edge/Chrome新旧)で幅の解釈が異なり崩れるため、transform: scale で縮小する
+  resetColumnFit(col);
+  const w0 = col.getBoundingClientRect().width;
+  const h0 = col.offsetHeight;
+  if (h0 <= availPx) return 1;
+  let s = 1, h = h0;
   while (s > 0.4) {
     s = Math.round((s - 0.02) * 100) / 100;
-    col.style.zoom = String(s);
-    col.style.width = (100 / s) + "%";
-    if (col.getBoundingClientRect().height <= availPx) break;
+    col.style.transformOrigin = "top left";
+    col.style.transform = "scale(" + s + ")";
+    col.style.width = (w0 / s) + "px";
+    h = col.offsetHeight;
+    if (h * s <= availPx) break;
   }
+  // 縮小後の見た目の高さ分だけを占有させる(ページはみ出し防止)
+  col.style.marginBottom = (h * s - h) + "px";
   return s;
 }
 
@@ -1660,6 +1680,16 @@ const READY_TIME_COLS = ["荷物出来上がり時間", "出来上がり時間",
 const COURSE_COLS = ["コース", "コースNo", "コース№", "コース番号", "コース名"];
 const TRIP_COLS = ["便数", "便", "便No", "便№", "便NO", "便番号"];
 const FARE_COLS = ["運賃", "基本運賃"];
+// 便数セルの解釈: 「2」=2便 / 「2.1」「2.2」=2便の混載(.以下が同じ便内の訪問順)
+function parseTripCell(v) {
+  const s = String(v === undefined || v === null ? "" : v).normalize("NFKC").trim();
+  if (!s) return null;
+  const m = s.match(/^(\d+)\s*[.\-‐−ー・,_]\s*(\d+)$/);
+  let trip, seq = 0;
+  if (m) { trip = parseInt(m[1], 10); seq = parseInt(m[2], 10); }
+  else { const dg = s.replace(/[^\d]/g, ""); trip = dg ? parseInt(dg, 10) : 0; }
+  return trip > 0 ? { trip, seq } : null;
+}
 const CARRIER_COLS = ["運送会社名", "運送会社", "運送業者名", "運送業者"];
 function parseFareCell(v) {
   if (v === undefined || v === null || v === "") return 0;
@@ -4318,16 +4348,17 @@ async function handleAutoCourseCSV(event) {
 
       if (isFixedFormat) {
         // コース・便数の空欄は上の行を引き継ぐ(セル結合・省略入力に対応)
-        let lastCourse = "", lastTrip = 1;
+        let lastCourse = "", lastTrip = 1, lastSeq = 0;
         rows.forEach(r => {
           if (!rowName(r) || kindOf(r) !== "delivery") return;
           const c = String(pickCell(r, COURSE_COLS)).normalize("NFKC").trim();
-          if (c) { if (c !== lastCourse) { lastCourse = c; lastTrip = 1; } }
+          if (c) { if (c !== lastCourse) { lastCourse = c; lastTrip = 1; lastSeq = 0; } }
           else if (!lastCourse) { lastCourse = "1"; }
-          const tv = String(pickCell(r, TRIP_COLS)).normalize("NFKC").replace(/[^\d]/g, "");
-          if (tv && parseInt(tv, 10) > 0) lastTrip = parseInt(tv, 10);
+          const tp = parseTripCell(pickCell(r, TRIP_COLS));
+          if (tp) { lastTrip = tp.trip; lastSeq = tp.seq; }
           r.__course = lastCourse;
           r.__trip = lastTrip;
+          r.__seq = lastSeq;
         });
       }
 
@@ -4356,6 +4387,7 @@ async function handleAutoCourseCSV(event) {
             readyTime: normalizeTimeCell(pickCell(row, READY_TIME_COLS, _isReadyKey)),
             courseCode: isFixedFormat ? row.__course : String(row["コース"] || "").trim(),
             tripNo: isFixedFormat ? (row.__trip || 1) : 0,
+            tripSeq: isFixedFormat ? (row.__seq || 0) : 0,
             fare: parseFareCell(pickCell(row, FARE_COLS)),
             carrier: String(pickCell(row, CARRIER_COLS) || "").trim(),
             vehicleClass: resolvedVeh.id,
@@ -4405,7 +4437,7 @@ async function handleAutoCourseCSV(event) {
           setProgress(8 + 88 * (k / codes.length), `コース「${codes[k]}」をシミュレーション中… ${k + 1}/${codes.length}`);
           await uiTick(true);
           const g = groups.get(codes[k]);
-          const trips = [...g.tripMap.entries()].sort((a, b) => a[0] - b[0]).map(e => e[1]);
+          const trips = [...g.tripMap.entries()].sort((a, b) => a[0] - b[0]).map(e => e[1].slice().sort((a, b) => (a.tripSeq || 0) - (b.tripSeq || 0)));
           const rec = await computeCourseRecord({ courseCode: codes[k], trips, fare: g.fare, carrier: g.carrier, fixedFormat: true }, ctxFixed);
           if (rec) { delete rec.timeline; autoGeneratedCourses.push(rec); }
         }
@@ -5829,10 +5861,17 @@ function printA4Report() {
     if (lastBounds) {
       map.fitBounds(lastBounds, { padding: [25, 25], animate: false });
     }
-    setTimeout(() => {
-      window.print();
+    let _cleaned = false;
+    const _cleanupPrint = () => {
+      if (_cleaned) return;
+      _cleaned = true;
       document.body.classList.remove("preparing-print");
-      if (_col) { _col.style.zoom = ""; _col.style.width = ""; }
+      resetColumnFit(_col);
+      window.removeEventListener("afterprint", _cleanupPrint);
+    };
+    window.addEventListener("afterprint", _cleanupPrint);
+    setTimeout(() => {
+      try { window.print(); } finally { _cleanupPrint(); }
       setTimeout(() => {
         map.invalidateSize({ animate: false });
         if (lastBounds) {
