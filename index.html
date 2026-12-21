@@ -5087,7 +5087,7 @@ async function importHubResult(payload) {
 function importHubResultFromStorage() {
   let raw = null;
   try { raw = localStorage.getItem(HUB_RETURN_KEY); } catch (e) {}
-  if (!raw) return alert("組み換えアプリから戻されたデータが見つかりません。\n組み換えアプリで「元アプリへ戻す」を押すか、JSONファイルを読み込んでください。");
+  if (!raw) return alert("組み換えアプリから戻されたデータが見つかりません。\n組み換えアプリで「元アプリへ戻す」を押すか、ファイルを読み込んでください。");
   try { importHubResult(JSON.parse(raw)); } catch (e) { alert("データの形式が正しくありません: " + e.message); }
 }
 
@@ -5100,7 +5100,7 @@ function importHubJsonFile(event) {
       const p = JSON.parse(reader.result);
       _lastImportedHubStamp = 0;
       importHubResult(p);
-    } catch (e) { alert("JSONを読み込めませんでした: " + e.message); }
+    } catch (e) { alert("ファイルを読み込めませんでした: " + e.message); }
   };
   reader.readAsText(f);
   event.target.value = "";
@@ -5451,8 +5451,8 @@ function renderGeneratedCoursesUI() {
         </button>
         <button class="btn btn-primary btn-sm" onclick="openRegroupHub()">🔀 組み換えアプリで開く</button>
         <button class="btn btn-outline btn-sm" onclick="importHubResultFromStorage()">組み換え結果を取り込む</button>
-        <button class="btn btn-outline btn-sm" onclick="exportHubJson()">組み換え用JSON出力</button>
-        <label class="btn btn-outline btn-sm" style="cursor:pointer;">組み換えJSONを読込<input type="file" accept=".json" style="display:none;" onchange="importHubJsonFile(event)" /></label>
+        <button class="btn btn-outline btn-sm" onclick="exportHubJson()">組み換え用ファイル出力</button>
+        <label class="btn btn-outline btn-sm" style="cursor:pointer;">組み換えファイルを読込<input type="file" accept=".json" style="display:none;" onchange="importHubJsonFile(event)" /></label>
       </div>
     </div>
   `;
