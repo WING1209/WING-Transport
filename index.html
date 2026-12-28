@@ -988,7 +988,7 @@ body.preparing-batch-print #batchPrintContainer {
       <!-- 車格×マテハン上限マトリクス -->
       <div style="border-top: 1px dashed rgba(148, 163, 184, 0.35); padding-top: 8px;">
         <div class="flex-row" style="justify-content: space-between; margin-bottom: 6px;">
-          <span style="font-size:0.8rem; color: #bae6fd; font-weight:bold;">車格別 マテハン・積載上限値マスタ (カゴ車 / カート / 個数等)</span>
+          <span style="font-size:0.8rem; color: #bae6fd; font-weight:bold;">車格別 マテハン・積載上限値マスタ (カゴ車 / カート / 個数 / パレット等)</span>
           <div class="flex-row">
             <span style="font-size:0.74rem; color:var(--muted);">標準適用マテハン:</span>
             <select id="activeMaterialSelect" style="width:auto; padding:3px 8px; font-size:0.78rem;" onchange="onActiveMaterialChange()"></select>
@@ -1341,13 +1341,15 @@ const DEFAULT_MASTER = {
   materials: [
     { id: "piece", name: "個数", defaultLimit: 120 },
     { id: "cart", name: "カート", defaultLimit: 22 },
-    { id: "cage", name: "カゴ車", defaultLimit: 14 }
+    { id: "cage", name: "カゴ車", defaultLimit: 14 },
+    { id: "pallet11", name: "1×1パレ", defaultLimit: 10 },
+    { id: "pallet_beer", name: "ビールパレ", defaultLimit: 12 }
   ],
   vehicles: [
-    { id: "2t", label: "2t車", tollMult: 1.0, limits: { piece: 60, cart: 8, cage: 6 } },
-    { id: "3t", label: "3t車", tollMult: 1.15, limits: { piece: 90, cart: 12, cage: 8 } },
-    { id: "4t", label: "4t車", tollMult: 1.2, limits: { piece: 150, cart: 22, cage: 14 } },
-    { id: "10t", label: "10t 大型", tollMult: 1.65, limits: { piece: 300, cart: 36, cage: 24 } }
+    { id: "2t", label: "2t車", tollMult: 1.0, limits: { piece: 60, cart: 8, cage: 6, pallet11: 4, pallet_beer: 6 } },
+    { id: "3t", label: "3t車", tollMult: 1.15, limits: { piece: 90, cart: 12, cage: 8, pallet11: 6, pallet_beer: 8 } },
+    { id: "4t", label: "4t車", tollMult: 1.2, limits: { piece: 150, cart: 22, cage: 14, pallet11: 10, pallet_beer: 12 } },
+    { id: "10t", label: "10t 大型", tollMult: 1.65, limits: { piece: 300, cart: 36, cage: 24, pallet11: 16, pallet_beer: 20 } }
   ],
   garages: [
     { id: "g_yashio", name: "八潮車庫", address: "埼玉県八潮市大瀬", moveMin: 20, moveKm: 6.5 },
@@ -1847,12 +1849,28 @@ function initMap() {
 // ==========================================
 // ③ 設定マスター管理
 // ==========================================
+// 保存済みの設定マスターにパレット2種を一度だけ追加する(登録済みの値は変更しない)
+function addPalletMaterials(settings) {
+  const s = JSON.parse(JSON.stringify(settings));
+  DEFAULT_MASTER.materials.filter(m => m.id === "pallet11" || m.id === "pallet_beer").forEach(pm => {
+    if (s.materials.some(m => m.id === pm.id || m.name === pm.name)) return;
+    s.materials.push({ ...pm });
+    s.vehicles.forEach(v => {
+      const def = DEFAULT_MASTER.vehicles.find(d => d.id === v.id);
+      if (!v.limits) v.limits = {};
+      v.limits[pm.id] = def ? def.limits[pm.id] : pm.defaultLimit;
+    });
+  });
+  s.palletAdded = true;
+  return s;
+}
+
 function loadMasterSettings() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_MASTER);
     if (raw) {
       const parsed = JSON.parse(raw);
-      return {
+      const loaded = {
         ...DEFAULT_MASTER,
         ...parsed,
         hwyThresholdKm: parsed.hwyThresholdKm !== undefined ? Number(parsed.hwyThresholdKm) : DEFAULT_MASTER.hwyThresholdKm,
@@ -1871,6 +1889,7 @@ function loadMasterSettings() {
         earlyTolMin: parsed.earlyTolMin !== undefined ? Number(parsed.earlyTolMin) : DEFAULT_MASTER.earlyTolMin,
         lateTolMin: parsed.lateTolMin !== undefined ? Number(parsed.lateTolMin) : DEFAULT_MASTER.lateTolMin
       };
+      return parsed.palletAdded ? loaded : addPalletMaterials(loaded);
     }
   } catch (e) {}
   return JSON.parse(JSON.stringify(DEFAULT_MASTER));
@@ -2537,6 +2556,8 @@ function importCoursesJSON(event) {
       }
       if (parsed.master && typeof parsed.master === "object") {
         masterSettings = { ...masterSettings, ...parsed.master };
+        // パレット追加前のバックアップにもパレット2種を補う
+        if (!parsed.master.palletAdded && Array.isArray(parsed.master.materials)) masterSettings = addPalletMaterials(masterSettings);
         saveMasterSettings();
         renderMasterUI();
         syncVehicleAndMaterialSelects();
