@@ -4545,7 +4545,7 @@ async function handleAutoCourseCSV(event) {
       const stayMode = document.getElementById("stayMode").value;
       const uniformStay = parseInt(document.getElementById("uniformStayMin").value || "0", 10);
       const breakRuleMode = document.getElementById("breakRuleMode").value;
-      const garage = getGarageConfig();
+      const garage = formationGarage();
 
       const buildSimOptsForItem = (item, courseMaxCap) => ({
         startTimeStr: fallbackStartTimeStr,
@@ -6096,9 +6096,9 @@ function setRoute(mode) {
   toggleGarageFields();
 }
 const _toggle = toggleGarageFields;
-toggleGarageFields = function () { _toggle(); if ($id("routeMode")) $id("routeMode").value = modeOf(_getCfg()); };
+toggleGarageFields = function () { _toggle(); for (const i of ["routeMode","routeModeMaster"]) if ($id(i)) $id(i).value = modeOf(_getCfg()); };
 function saveRoute() {
-  masterSettings.routeMode = $id("routeMode").value;
+  masterSettings.routeMode = modeOf(_getCfg());
   masterSettings.depHwy = $id("depHwy").checked; masterSettings.retHwy = $id("retHwy").checked;
   saveMasterSettings();
 }
@@ -6114,12 +6114,13 @@ renderGaragePresetsUI = function () {
   _renderG();
   $id("garagePresetChips").innerHTML = masterSettings.garages.map(g => {
     const fleet = masterSettings.vehicles.filter(v => g.fleet?.[v.id]).map(v => `${v.label}×${g.fleet[v.id]}`).join(" ");
-    return `<div class="preset-chip"><span><strong>${escapeHtml(g.name)}</strong> (${escapeHtml(g.address)} / ${g.moveMin}分・${g.moveKm}km) ${escapeHtml(fleet)}</span>
+    return `<div class="preset-chip"><label style="display:inline;color:#facc15"><input type="checkbox" style="width:auto" ${g.use?"checked":""} onchange="toggleGarageUse('${g.id}',this.checked)"> 出発地点</label><span><strong>${escapeHtml(g.name)}</strong> (${escapeHtml(g.address)} / ${g.moveMin}分・${g.moveKm}km) ${escapeHtml(fleet)}</span>
       <button class="btn btn-purple btn-sm" onclick="editGarage('${g.id}')">編集</button>
       <button class="btn btn-purple btn-sm" onclick="copyGarage('${g.id}')">複製</button>
       <button class="btn btn-danger btn-sm" onclick="deleteGaragePreset('${g.id}')">×</button></div>`;
   }).join("");
 };
+function toggleGarageUse(id, on) { masterSettings.garages.find(x => x.id === id).use = on; saveMasterSettings(); }
 function editGarage(id) {
   const g = masterSettings.garages.find(x => x.id === id);
   const f = (k, label, v, type = "number") => `<label style="display:inline-block;margin:3px 6px">${label}<br><input data-k="${k}" type="${type}" min="0" step="any" value="${escapeHtml(String(v ?? ""))}" style="width:${type==="text"?"220px":"90px"}"></label>`;
@@ -6152,29 +6153,83 @@ function copyGarage(id) {
   saveMasterSettings(); renderGaragePresetsUI(); editGarage(c.id);
 }
 
-// 車格別の台数内で、各コースに移動距離が短い車庫を割り当てる(1コース=1台)
+// ===== 出発地点フラグ・車格別台数内の自動配車 =====
+let shortageInfo = null;
+function activeGarages() {
+  const on = masterSettings.garages.filter(g => g.use);
+  return on.length ? on : masterSettings.garages.filter(g => g.id === masterSettings.selectedAutoGarageId);
+}
+// 編成中は車庫区間が最も長い車庫を基準にする(どの車庫に割り当てても超過しにくい)
+function formationGarage() {
+  shortageInfo = null;
+  const base = getGarageConfig(), g = activeGarages().sort((a, b) => b.moveKm - a.moveKm)[0];
+  return g ? garageFor(base, g, modeOf(base), base.depHwy, base.retHwy) : base;
+}
+const fits = r => r && !r.lateCount && !r.isOverload && r.totalDistKm <= masterSettings.maxDistKm && r.totalRestraintMin <= masterSettings.maxWorkHours * 60;
+function applyRecord(c, rec) { delete rec.timeline; const meta = c._meta; Object.assign(c, rec); c._meta = meta; }
+
 async function assignFleet(courses, ctx) {
-  const gs = masterSettings.garages;
-  if (!gs.some(g => Object.values(g.fleet || {}).some(n => n > 0))) return;
+  const gs = activeGarages();
+  if (!gs.length) return;
+  const limited = gs.some(g => Object.values(g.fleet || {}).some(n => n > 0));
   const left = {}; gs.forEach(g => left[g.id] = { ...g.fleet });
-  const base = getGarageConfig(), mode = modeOf(base), short = [], over = [];
-  for (let i = 0; i < courses.length; i++) {
-    const c = courses[i], vc = c.vehicleClass, last = c.trips.flat().pop();
+  const base = getGarageConfig(), mode = modeOf(base), kept = new Set(), rest = [], over = [];
+  const defFor = (c, garage, trips) => ({ ...c, trips, garage, tollMult: c._meta?.tollMult, fixStart: false });
+  // 台数不足時は、納品件数・荷量の多いコースから車両を確保する
+  const total = c => c.trips.flat().reduce((s, d) => s + (d.loadQty || 0), 0);
+  for (const c of [...courses].sort((a, b) => b.storeCount - a.storeCount || total(b) - total(a))) {
+    const vc = c.vehicleClass, last = c.trips.flat().pop();
     const cost = g => {
       let back = g.moveKm;
-      if (masterSettings.useNearestGarage) { const a = resolveLocationDemo(last.address), b = resolveLocationDemo(g.address); back = Math.min(back, calcHaversineKm(a.lat, a.lng, b.lat, b.lng) * getRoadFactor()); }
+      if (masterSettings.useNearestGarage) { const x = resolveLocationDemo(last.address), y = resolveLocationDemo(g.address); back = Math.min(back, calcHaversineKm(x.lat, x.lng, y.lat, y.lng) * getRoadFactor()); }
       return (base.useDep ? g.moveKm : 0) + (base.useRet ? back : 0);
     };
-    const g = mode === "cc" ? null : gs.filter(x => left[x.id][vc] > 0).sort((a, b) => cost(a) - cost(b))[0];
-    if (!g) { if (mode !== "cc") short.push(`コース${i+1}(${c.vehicleLabel})`); continue; }
-    left[g.id][vc]--;
-    const rec = await computeCourseRecord({ ...c, garage: garageFor(base, g, mode, base.depHwy, base.retHwy), tollMult: c._meta?.tollMult, fixStart: false }, ctx);
-    delete rec.timeline;
-    const meta = c._meta; Object.assign(c, rec); c._meta = meta;
-    if (c.lateCount || c.totalDistKm > masterSettings.maxDistKm || c.totalRestraintMin > masterSettings.maxWorkHours * 60) over.push(`コース${i+1}`);
+    const g = gs.filter(x => !limited || left[x.id][vc] > 0).sort((a, b) => cost(a) - cost(b))[0];
+    if (!g) { rest.push(...c.trips.flat().map(d => ({ d, vc, label: c.vehicleLabel }))); continue; }
+    if (limited) left[g.id][vc]--;
+    applyRecord(c, await computeCourseRecord(defFor(c, garageFor(base, g, mode, base.depHwy, base.retHwy), c.trips), ctx));
+    kept.add(c);
   }
-  if (short.length || over.length) setTimeout(() => alert((short.length ? "車両台数が不足(選択中の車庫で計算): " + short.join("、") + "\n" : "") + (over.length ? "車庫区間を含めると遅延・上限超過: " + over.join("、") : "")), 300);
+  // 残った納品先は、条件内に収まる範囲で確保済みコースへ追加する
+  const unassigned = [];
+  for (const item of rest) {
+    let best = null;
+    for (const c of kept) {
+      const d = item.d;
+      if (c.vehicleClass !== item.vc || (d.courseCode && c.courseCode && d.courseCode !== c.courseCode)) continue;
+      const cap = Math.min(c.maxCap, d.resolvedCap || c.maxCap);
+      const options = c.trips.map((t, i) => t.reduce((s, x) => s + x.loadQty, d.loadQty) <= cap ? c.trips.map((u, j) => i === j ? [...u, d] : u) : null).filter(Boolean);
+      if (c.trips.length < masterSettings.maxTrips && d.loadQty <= cap) options.push([...c.trips, [d]]);
+      for (const trips of options) {
+        await uiTick();
+        const rec = await computeCourseRecord(defFor(c, c.garage, trips), ctx);
+        const added = rec && rec.totalRestraintMin - c.totalRestraintMin;
+        if (fits(rec) && (!best || added < best.added)) best = { c, rec, added };
+      }
+    }
+    if (best) applyRecord(best.c, best.rec); else unassigned.push(item);
+  }
+  const final = courses.filter(c => kept.has(c));
+  courses.splice(0, courses.length, ...final);
+  retitleGeneratedCourses();
+  courses.forEach((c, i) => { if (!fits(c)) over.push(`コース${i+1}`); });
+  if (unassigned.length || over.length) {
+    shortageInfo = { unassigned, over };
+    setTimeout(() => alert(shortageText()), 300);
+  }
 }
+function shortageText() {
+  const { unassigned: u, over } = shortageInfo;
+  return (u.length ? `⚠ 車両不足しています(未配車 ${u.length}件)\n` + u.map(x => `・${x.d.name}(${x.label} / 荷${x.d.loadQty})`).join("\n") : "")
+    + (over.length ? `\n条件超過・遅延あり: ${over.join("、")}` : "");
+}
+const _renderCourses = renderGeneratedCoursesUI;
+renderGeneratedCoursesUI = function () {
+  _renderCourses();
+  if (shortageInfo) $id("generatedCoursesList").insertAdjacentHTML("afterbegin", `<div style="border:2px solid #ef4444;border-radius:6px;padding:8px;margin:8px 0;color:#fca5a5;white-space:pre-line">${escapeHtml(shortageText())}</div>`);
+};
+const _import = importHubResult;
+importHubResult = p => { shortageInfo = null; return _import(p); };
 
 window.addEventListener("load", () => {
   document.querySelector(".garage-box").insertAdjacentHTML("beforebegin", `<div class="garage-box"><b>運行区間</b>
@@ -6187,6 +6242,9 @@ window.addEventListener("load", () => {
   $id("depHwy").onchange = $id("retHwy").onchange = saveRoute;
   $id("garagePresetChips").insertAdjacentHTML("afterend", '<div id="garageEditor"></div>');
   renderGaragePresetsUI();
+  $id("garagePresetChips").insertAdjacentHTML("beforebegin", `<div style="margin-top:6px"><b>運行区間(自動配車にも適用)</b> <select id="routeModeMaster" style="width:auto">${modeOptions(masterSettings.routeMode || "gg")}</select>
+    <div style="font-size:12px">「出発地点」にレ点した車庫すべてを自動配車に使います(レ点なしは上のプルダウンの車庫)。台数が全て空欄なら無制限です。</div></div>`);
+  $id("routeModeMaster").onchange = () => { setRoute($id("routeModeMaster").value); saveRoute(); };
 });
 const _payload = buildHubPayload;
 buildHubPayload = function () {
